@@ -5,8 +5,10 @@ from tqdm import tqdm
 import shutil
 import sys
 import re
+import os
 
 from output_naming import transcript_output_stem
+from whisper_models import WHISPER_REPOS, cached_whisper_model
 
 
 RNNOISE_MODEL_PATH = (
@@ -286,18 +288,21 @@ def preprocess_audio(input_path, output_dir, mode="light"):
 # 🧠 MLX TRANSCRIBER
 # =========================
 def _mlx_model_name(model):
-    return (
-        "mlx-community/whisper-large-v3-mlx" if model == "Large"
-        else "mlx-community/whisper-large-v3-turbo"
-    )
+    return WHISPER_REPOS["Large" if model == "Large" else "Turbo"]
 
 
 def decode_mlx(audio, *, model, language, initial_prompt=None,
-               temperature=WHISPER_TEMPERATURES, verbose=None):
+               temperature=WHISPER_TEMPERATURES, verbose=None, with_timing=False):
     """Transcribe a file path or normalized waveform with the shared decoding settings."""
+    model_path = _mlx_model_name(model)
+    if os.getenv("TRANSCRIBER_DESKTOP_TOKEN"):
+        cached = cached_whisper_model(model)
+        if cached is None:
+            raise RuntimeError("Download this model in Settings first.")
+        model_path = str(cached)
     result = mlx_whisper.transcribe(
         audio,
-        path_or_hf_repo=_mlx_model_name(model),
+        path_or_hf_repo=model_path,
         verbose=verbose,
         language=language,
         temperature=temperature,
@@ -306,6 +311,7 @@ def decode_mlx(audio, *, model, language, initial_prompt=None,
         no_speech_threshold=0.6,
         condition_on_previous_text=False,
         initial_prompt=initial_prompt,
+        word_timestamps=with_timing,
     )
     text = result["text"]
     if has_repetition_loop(text):
@@ -314,7 +320,12 @@ def decode_mlx(audio, *, model, language, initial_prompt=None,
             "Check the audio at this point and try again with the correct language "
             "or a different audio preprocessing level."
         )
-    return text
+    if not with_timing:
+        return text
+    return text, [
+        {"word": word["word"], "startTime": float(word["start"]), "endTime": float(word["end"])}
+        for segment in result["segments"] for word in segment.get("words", ())
+    ]
 
 
 def transcribe_mlx(

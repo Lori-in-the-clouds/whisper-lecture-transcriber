@@ -1,85 +1,116 @@
-# 📚 Transcribo
-
-A powerful, standalone web application designed to turn **hours of lecture recordings** into clean, readable text using hardware acceleration.
-
-> 😁 So you don’t have to re-listen to the same lecture at 1.5x speed ever again.
-
-
 <p align="center">
-  <!-- 🖼️ PLACEHOLDER: Insert a wide screenshot of the main application interface here -->
-  <img src="readme_images/3.png" alt="Transcribo Main Interface" width="100%">
+  <img src="macos/Resources/Transcribo.png" alt="Transcribo app icon" width="112">
 </p>
 
----
+<h1 align="center">Transcribo</h1>
 
-## ✨ Features
+**Record a lecture, read the transcript live, and jump back to the part you want to hear again.**
 
-- **Blazing Fast**: Hardware-accelerated transcription using advanced AI frameworks.
-- **Optional Audio Preprocessing**: Conservative FFmpeg profiles for noisy classroom recordings, saved as lossless FLAC without an extra AAC generation.
-- **Parallel Preprocessing**: Choose 1–4 FFmpeg workers to prepare multiple queued recordings at the same time while keeping MLX transcription ordered and single-threaded.
-- **Drag & Drop Queue**: Queue multiple recordings, reorder them on the fly, and pause/resume transcriptions anytime.
-- **Merge Transcripts**: Seamlessly group multiple audio parts together and export them into a single, structured text file.
-- **Output Formats**: Choose plain text (`.txt`), Markdown (`.md`), or a standalone, print-friendly HTML document (`.html`) from the Download menu after transcription finishes. Download the same result in multiple formats without transcribing again. Merged Markdown and HTML exports use level-one Part headings.
-- **Privacy First**: Everything runs 100% locally on your machine. No internet connection required, no data sent to the cloud.
+Transcribo is a Mac app that turns microphone recordings, MP3 audio, and MP4 videos into text. Follow the transcript as you record or import a lecture you already have. Transcription runs on your Mac and works offline once your models are downloaded.
 
----
+[**Download the latest DMG for Mac**](https://github.com/Lori-in-the-clouds/whisper-lecture-transcriber/releases/latest/download/Transcribo-macOS-arm64.dmg) · [All releases](https://github.com/Lori-in-the-clouds/whisper-lecture-transcriber/releases)
 
-## ⚙️ Requirements
+Requires a Mac with **Apple silicon (M1 or newer)** and **macOS 14 or later**.
 
-1. **Python 3.9+** installed on your system.
-2. **FFmpeg** installed (required for audio preprocessing). If you don't have it, install it via your system's package manager:
-   - **Linux/Ubuntu**: `sudo apt install ffmpeg`
-   - **Homebrew**: `brew install ffmpeg`
-   - **Windows**: Download from the official site or use `winget install ffmpeg`
+![Transcribo showing a transcript in progress, an audio player, and the transcription queue](readme_images/transcribo.png)
 
----
+## Getting started
 
-## 🚀 Installation & Getting Started
+1. **Install Transcribo.** Open the DMG, drag Transcribo into **Applications**, and launch it.
+2. **Set up the app.** Choose where to save your lectures, grant microphone access if you plan to record, and download the models you want to use. You can add more under **Settings → Manage models**. Model menus show the downloads that are ready to use.
+3. **Record or import.** In class, choose the spoken language and click **Record**. For a saved lecture, drag your files into the app, choose a model and language, and start transcription from the queue.
 
-Setting up Transcribo is fully automated. You don't need to manually configure environments.
+Click **?** in the top bar to open the illustrated guide. Under **Settings**, you can change the theme and choose English or Italian as the app language. The language your speakers use is a separate setting.
 
-1. **Open your Terminal** and navigate to the Transcribo folder.
-2. **Start the application** by running:
-   ```bash
-   ./start_app.sh
-   ```
-   *Note: The first time you run this command, it will automatically create an isolated virtual environment and install all necessary dependencies.*
-3. **Open your browser** and go to [http://localhost:7860](http://localhost:7860).
+Transcribo checks for updates automatically. To check now, use **Transcribo → Check for Updates…** or the button in **Settings**. When an update is available, choose **Install Update** to download it and restart Transcribo from the app.
 
-*(Keep the terminal window open while using the app. Press `Ctrl+C` in the terminal to close Transcribo).*
+## Import MP3 audio and MP4 video
 
----
+Drop an **MP3 recording** or an **MP4 video** into the transcription queue. For an MP4, Transcribo transcribes the audio track and lets you watch the video alongside the transcript. You can add MP3s and MP4s to the same queue.
 
-## 🎛️ How to Use the App
+Select **Keep the original audio and video** to replay the source files later in **History**.
 
-1. **Add Files**: Drag and drop your audio files (`.m4a`, `.mp3`, `.wav`, `.mp4`, etc.) into the sidebar on the right.
-2. **Choose Settings**:
-   - **Model**: `Large` (more accurate and the default) or `Turbo` (faster). *Note: The first time you use a new model, it may take a few minutes to download its weights.*
-   - **Language**: Auto-detect or force a specific language (e.g., Italian).
-   - **Preprocessing**: Leave it off for clear recordings. For noisy material, start with `Light`, then compare `Balanced` or `Strong` only when needed.
-   - **Processed audio rate**: `Original` preserves the source bandwidth and is the default; `32 kHz` and `16 kHz` trade saved-audio quality for smaller files. Temporary Whisper chunks are always lossless mono 16 kHz.
-   - **Preprocessing workers**: Choose how many recordings FFmpeg may preprocess simultaneously. Start with `2`; higher values use more CPU and disk bandwidth.
-   - **Merge Transcripts**: If your lecture is split across multiple files, check this box. They will be processed as a group and exported as a single merged document.
-3. **Manage the Queue**: 
-   - Click **"Add to queue"** to send them to the processing queue.
-   - You can drag files up and down in the queue to change their priority. 
-   - If you grouped files to merge, dragging them outside the group will move the entire block together! You can also drag files *inside* the block to fix the order (e.g., swap Part 1 and Part 2).
-4. **Download**: Once finished, open **Download ▾** and choose **Plain text**, **Markdown**, or **HTML**. The menu is available above the preview and in **Ready files**, the compact list below the queue containing completed single and merged transcripts. Each row shows the file name and a Download menu on the right. You can download several formats from the same transcript. Queue icons distinguish waiting, audio preprocessing, ready, transcribing, paused, and failed items.
+## Choose a model
 
-If Whisper produces persistent repetition, the app retries the affected 30-second chunk with two decoding passes, each using its temperature fallback ladder. If both fail, it retries smaller portions (15 seconds, then 7.5 seconds), with the same two passes per portion. Only a portion that still fails at the smallest size is skipped; its time interval is marked as `[UNTRANSCRIBED AUDIO …]` in the transcript, and transcription continues through the rest of the recording. Other processing errors still report a failure.
+| Model | When to use it |
+| --- | --- |
+| **Whisper Large (Accurate)** | For audio or video files when accuracy is the priority. |
+| **Whisper Turbo (Fast)** | For faster transcription of recorded audio and video. |
+| **Nemotron (Real-time)** | For live transcription as you record and for transcribing saved files. It uses Core ML INT8 with FluidAudio. |
 
+Nemotron supports live transcription in Italian, English, French, German, Spanish, and Portuguese. When importing files, you can choose a language for the whole queue or set it individually for each file.
 
+## Clean up noisy audio before transcribing
 
-<p align="center">
-  <!-- 🖼️ PLACEHOLDER: Insert a screenshot showing the final transcribed text and the download button -->
-  <img src="readme_images/2.png" alt="Final Transcript" width="100%">
-</p>
+**Audio preprocessing** is an optional step that helps reduce background noise in MP3 recordings and MP4 audio tracks before transcription. Leave it off when speech is already clear. For a noisy classroom recording, start with **Gentle** and try **Balanced** or **Strong** if the noise still makes speech hard to hear. Stronger filters can also change how voices sound.
 
----
+Enable **Audio preprocessing** in the queue, or open **Transcribe… → Advanced options** in **History** and turn on **Audio cleaning**. Select **Keep processed audio** to save a separate FLAC copy at the original sample rate.
 
-## 📁 Where are my files?
+## Review, organize, and export your lectures
 
-All your outputs are neatly organized inside the `data/` folder (created automatically on first run):
-- `data/transcriptions/`: Contains a saved `.txt` copy of each completed transcript. Structured text in its `.sources/` subfolder preserves the parts for later Markdown and HTML downloads; keep this subfolder with the TXT files. Downloaded formats go to your browser's download folder.
-- `data/processed_audio/`: Contains lossless FLAC cleaned-audio copies (if you enabled "Keep processed audio").
-- `data/uploads/`: Temporary folder for queued files.
+- **Synchronized playback.** Play an audio file or MP4. When timestamps are available, the transcript highlights the current passage and scrolls along automatically. Click a passage to jump to that point.
+- **History.** Open the clock icon to find lectures, rename them, play saved media, or transcribe a file again. You can choose a model, language, and audio cleanup settings and see the progress.
+- **Merge multiple parts.** If a lecture spans several files, reorder them in the queue and select **Merge transcripts**. The original files you keep are stored together and numbered in lecture order.
+- **Export your transcript.** Use **Download** to save the text as TXT, Markdown, or HTML.
+
+### History
+
+![Transcribo History with an audio lecture and its transcript on the left and saved recordings on the right](readme_images/history.png)
+
+### Video playback with synchronized text
+
+![An MP4 physics lesson playing in Transcribo with the current sentence highlighted and underlined in the transcript](readme_images/video-playback.png)
+
+### Where your files are saved
+
+Transcribo creates a `Transcribo` folder in the location you choose. Each lecture gets a subfolder named after its title, containing the TXT transcript and any original audio or video you chose to keep.
+
+```text
+Transcribo/
+└── Physics lecture/
+    ├── Physics lecture.txt
+    ├── 01 - Introduction.mp3
+    └── 02 - Exercises.mp4
+```
+
+In **History**, click **Show in Finder** to open a lecture’s folder. For an older entry, **Organize in Finder…** can copy it into the archive.
+
+## Development
+
+<details>
+<summary>Run from source</summary>
+
+On an Apple silicon Mac, install Python and FFmpeg, then run `./start_app.sh`. The script sets up the Python environment and starts the web app at `http://localhost:7860`. Microphone recording, Nemotron, and History are available in the macOS app.
+
+The web app stores transcripts in `data/transcriptions/` and cleaned audio copies in `data/processed_audio/`.
+
+</details>
+
+<details>
+<summary>Build the macOS DMG</summary>
+
+Use Swift 6.2 or later and a portable Python 3.13 distribution, such as the python.org build.
+
+```sh
+python3.13 -m venv build/macos-venv
+build/macos-venv/bin/python -m pip download --only-binary=:all: \
+  --platform macosx_14_0_arm64 --dest build/wheels -r macos/requirements.txt
+build/macos-venv/bin/python -m pip install --no-index --find-links build/wheels -r macos/requirements.txt
+PYTHON="$PWD/build/macos-venv/bin/python" bash macos/build-dmg.sh
+```
+
+The local build creates an ad hoc-signed DMG at `dist/Transcribo-macOS-arm64.dmg`. To publish a release, update the version in `macos/Info.plist` and use the matching tag, such as `v1.0.0`. The [macOS workflow](.github/workflows/macos.yml) checks the version, signs and notarizes the DMG, and publishes it to GitHub Releases with the signed Sparkle update feed, checksums, and corresponding FFmpeg source archive.
+
+| GitHub Actions secret | Value |
+| --- | --- |
+| `MACOS_CERTIFICATE_BASE64` | Developer ID Application certificate and private key in a Base64-encoded P12 |
+| `MACOS_CERTIFICATE_PASSWORD` | P12 password |
+| `MACOS_SIGN_IDENTITY` | Full name of the Developer ID Application signing identity |
+| `APPLE_NOTARY_KEY_BASE64` | Base64-encoded App Store Connect API key (`.p8`) |
+| `APPLE_NOTARY_KEY_ID` | App Store Connect API key ID |
+| `APPLE_NOTARY_ISSUER` | App Store Connect issuer ID |
+| `SPARKLE_PRIVATE_ED_KEY` | Sparkle signing key matching the public key in `macos/Info.plist` |
+
+The Sparkle key is stored in the macOS Keychain under the account `io.github.lori-in-the-clouds.transcribo`. To configure the GitHub Actions secret, export it with Sparkle’s `generate_keys --account io.github.lori-in-the-clouds.transcribo -x <private-key-file>`. Use a file outside the repository and keep the exported key private. Sparkle checks GitHub’s latest release asset `appcast.xml` for updates.
+
+</details>

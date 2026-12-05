@@ -1,6 +1,8 @@
 import importlib
 import io
+import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -42,8 +44,297 @@ class ExportApiTests(unittest.TestCase):
             data["files"].append((io.BytesIO(b"audio"), "Seconda.m4a"))
         return self.client.post("/api/jobs", data=data)
 
+    def test_desktop_folder_is_selected_at_queue_time_and_exports_survive_a_change(self):
+        settings_path = self.outputs.parent / "settings.json"
+        desktop = self.module.DesktopSettings(settings_path, set(self.module.LANGUAGE_OPTIONS))
+        token = "test-desktop-token"
+        with patch.object(self.module, "desktop_settings", desktop), patch.object(self.module, "DESKTOP_TOKEN", token):
+            self.assertEqual(self.client.get("/api/state").status_code, 403)
+            self.assertEqual(self.client.get("/", headers={"X-Transcribo-Token": token}).status_code, 200)
+            self.assertEqual(self.client.get("/api/state").status_code, 200)
+            self.assertEqual(self.client.patch("/api/desktop/settings", json={"theme": "dark"},
+                                              headers={"Origin": "http://untrusted.example"}).status_code, 403)
+            origin = {"Origin": "http://localhost"}
+
+            def create_desktop_job():
+                return self.client.post("/api/jobs", headers=origin, data={
+                    "files": (io.BytesIO(b"audio"), "Lezione.m4a"),
+                    "preprocessing_sample_rate": "16000",
+                })
+
+            self.assertEqual(create_desktop_job().status_code, 409)
+            with self.assertRaises(ValueError):
+                desktop.update({"output_folder": str(self.outputs / "missing")})
+            saved = self.client.patch("/api/desktop/settings", headers=origin, json={
+                "output_folder": str(self.outputs), "language": "it", "theme": "dark", "interface_language": "it",
+            })
+            self.assertEqual(saved.status_code, 200)
+            page = self.client.get("/").get_data(as_text=True)
+            self.assertIn('<html lang="it">', page)
+            self.assertIn('>Come usare Transcribo<', page)
+            first = self.manager.jobs[create_desktop_job().json["jobs"][0]["id"]]
+            self.assertEqual(first.language, "it")
+            self.assertEqual(first.preprocessing_sample_rate, "source")
+            new_folder = self.outputs.with_name("new folder")
+            new_folder.mkdir()
+            desktop.update({"output_folder": str(new_folder)})
+            second = self.manager.jobs[create_desktop_job().json["jobs"][0]["id"]]
+            for job in (first, second):
+                self.finish(job)
+            self.assertNotEqual(first.output_file, second.output_file)
+            self.assertTrue((self.outputs / "Transcribo" / first.output_file).is_file())
+            self.assertTrue((new_folder / "Transcribo" / second.output_file).is_file())
+            result = self.client.get(f"/download/{first.output_file}?format=html")
+            self.assertIn(b"&lt;1&gt;", result.data)
+            reloaded = self.module.DesktopSettings(settings_path, set(self.module.LANGUAGE_OPTIONS))
+            self.assertEqual(reloaded.snapshot(), {
+                "output_folder": str(new_folder.resolve() / "Transcribo"), "language": "it",
+                "theme": "dark", "interface_language": "it", "folder_available": True, "setup_complete": False,
+            })
+
     def finish(self, job):
         self.manager._transcribe(job.id, Path(job.source_path))
+
+    def test_finder_organizes_merged_media_in_order_and_reuses_the_owned_folder(self):
+        data_dir = self.outputs.parent
+        desktop = self.module.DesktopSettings(data_dir / "settings.json", set(self.module.LANGUAGE_OPTIONS))
+        desktop.update({"output_folder": str(self.outputs)})
+        archive = self.outputs.resolve() / "Transcribo"
+        desktop.update({"output_folder": str(archive)})
+        self.assertEqual(desktop.output_directory(), archive)
+        occupied = archive / "Lezioni unite"
+        occupied.mkdir()
+        (occupied / "file.txt").write_text("Originale")
+        library = self.module.LectureLibrary(data_dir / "lectures")
+        with patch.object(self.module, "desktop_settings", desktop), patch.object(self.module, "library", library), patch.object(
+            self.module, "describe_media", side_effect=[("video", "video/mp4"), ("audio", "audio/mpeg")],
+        ):
+            result = self.client.post("/api/jobs", data={
+                "files": [(io.BytesIO(b"video"), "Prima.mp4"), (io.BytesIO(b"audio"), "Seconda.mp3")],
+                "merge_requested": "true", "keep_media": "true", "merge_name": "Lezioni unite",
+            })
+            self.assertEqual(result.status_code, 201)
+            for item in result.json["jobs"]:
+                self.finish(self.manager.jobs[item["id"]])
+            group = result.json["group_id"]
+            endpoint = f"/api/library/{group}"
+            expected = archive / "Lezioni unite (2)"
+            self.assertEqual(self.client.get(endpoint + "/finder").json["path"], str(expected))
+            self.assertEqual((expected / "01 - Prima.mp4").read_bytes(), b"video")
+            self.assertEqual((expected / "02 - Seconda.mp3").read_bytes(), b"audio")
+            self.assertEqual((occupied / "file.txt").read_text(), "Originale")
+            text = (expected / "Lezioni unite.txt").read_text()
+            self.assertIn("Part 2", text)
+            self.assertEqual(self.client.post(endpoint + "/finder").json["path"], str(expected))
+            self.assertEqual(len([file for file in expected.iterdir() if not file.name.startswith(".")]), 3)
+            self.assertEqual(self.client.patch(endpoint, json={"title": "Lezione rinominata"}).status_code, 200)
+            renamed = archive / "Lezione rinominata"
+            self.assertEqual(self.client.get(endpoint + "/finder").json["path"], str(renamed))
+            self.assertTrue((renamed / "01 - Prima.mp4").is_file())
+            self.assertFalse(expected.exists())
+            with self.client.get(f"/download/{self.manager.group_outputs[group]}?format=txt") as downloaded:
+                self.assertEqual(downloaded.get_data(as_text=True), text)
+
+    def test_video_audio_and_timings_survive_a_merged_import_and_part_retranscription(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+
+        def decode(_audio, **kwargs):
+            kwargs["on_words"]([
+                {"word": "Prima", "startTime": 0.3, "endTime": 0.7},
+                {"word": "frase.", "startTime": 0.7, "endTime": 1.0},
+            ])
+            return "Prima frase."
+
+        self.manager.service.transcribe_prepared.side_effect = decode
+        with patch.object(self.module, "library", library), patch.object(
+            self.module, "describe_media", side_effect=[("video", "video/mp4"), ("audio", "audio/wav")],
+        ):
+            result = self.client.post("/api/jobs", data={
+                "files": [(io.BytesIO(b"video" * 20), "Lezione.mp4"), (io.BytesIO(b"audio" * 20), "Domande.wav")],
+                "merge_requested": "true", "keep_media": "true", "merge_name": "Lezione",
+            })
+            self.assertEqual(result.status_code, 201)
+            jobs = [self.manager.jobs[item["id"]] for item in result.json["jobs"]]
+            with self.client.get(f"/api/jobs/{jobs[0].id}/media", headers={"Range": "bytes=0-4"}) as preview:
+                self.assertEqual((preview.status_code, preview.mimetype, preview.data), (206, "video/mp4", b"video"))
+            for job in jobs:
+                self.finish(job)
+            for job in jobs:
+                self.assertFalse(Path(job.source_path).exists())
+            entry_id = self.manager.group_library_ids[result.json["group_id"]]
+            url = f"/api/library/{entry_id}"
+            entry = self.client.get(url).json
+            self.assertEqual([item["kind"] for item in entry["media"]], ["video", "audio"])
+            self.assertEqual(entry["parts"][1]["cues"], [{"from": 0, "to": 12, "start": 0.3, "end": 1.0}])
+            with self.client.get(url + "/media/0", headers={"Range": "bytes=4-9"}) as media:
+                self.assertEqual((media.status_code, media.mimetype), (206, "video/mp4"))
+            with self.client.get(url + "/media/1?download=1") as media:
+                self.assertIn("Domande.wav", media.headers["Content-Disposition"])
+
+            response = self.client.post(url + "/transcribe", json={
+                "part": 1, "model": "Turbo", "language": "en", "compute_device": "cpu",
+                "use_preprocessing": True, "preprocessing_mode": "balanced", "keep_processed_audio": True,
+            })
+            self.assertEqual(response.status_code, 201)
+            queued = self.manager.jobs[response.json["job"]["id"]]
+            self.assertEqual((queued.language, queued.compute_device, queued.preprocessing_mode), ("en", "cpu", "balanced"))
+            self.assertTrue(queued.keep_processed_audio)
+            self.assertEqual(self.client.get(url).json["transcript"], entry["transcript"])
+            job_audio = self.outputs / "clean.wav"
+            job_audio.write_bytes(b"clean")
+            self.manager.service.transcribe_prepared.side_effect = None
+            self.manager.service.transcribe_prepared.return_value = "Questions in English."
+            self.manager._transcribe(queued.id, job_audio)
+            updated = self.client.get(url).json
+            self.assertEqual([item["text"] for item in updated["parts"]], ["Prima frase.", "Questions in English."])
+            self.assertEqual(updated["parts"][0]["cues"], entry["parts"][0]["cues"])
+            self.assertEqual(updated["created_at"], entry["created_at"])
+
+    def test_desktop_model_manager_reports_downloaded_weights_only(self):
+        desktop = self.module.DesktopSettings(self.outputs.parent / "settings.json", set(self.module.LANGUAGE_OPTIONS))
+        token = "test-desktop-token"
+        origin = {"Origin": "http://localhost"}
+        cache = self.outputs / "cached-turbo"
+        cache.mkdir()
+        (cache / "config.json").write_text("{}")
+        models = self.module.WhisperDownloads()
+        url = "/api/desktop/models"
+
+        def fake_download(repo, *, local_files_only=False, allow_patterns=None):
+            if repo.endswith("-mlx"):
+                return str(self.outputs / "missing-large")
+            if not local_files_only:
+                self.assertIn("weights.npz", allow_patterns)
+                (cache / "weights.npz").write_bytes(b"test weights")
+            return str(cache)
+
+        with patch.object(self.module, "desktop_settings", desktop), patch.object(self.module, "DESKTOP_TOKEN", token), \
+                patch.object(self.module, "whisper_downloads", models), patch("whisper_models.snapshot_download", side_effect=fake_download):
+            self.assertEqual(self.client.get(url).status_code, 403)
+            self.client.get("/", headers={"X-Transcribo-Token": token})
+            self.assertEqual(self.client.get(url).json, {"Large": "missing", "Turbo": "missing"})
+            with patch("whisper_models.threading.Thread") as thread:
+                result = self.client.post(url, headers=origin, json={"model": "Turbo"})
+                self.assertEqual(result.json["Turbo"], "downloading")
+                self.client.post(url, headers=origin, json={"model": "Turbo"})
+                thread.assert_called_once()
+            task = thread.call_args.kwargs
+            task["target"](*task["args"])
+            self.assertEqual(self.client.get(url).json, {"Large": "missing", "Turbo": "ready"})
+            (cache / "weights.npz").unlink()
+            self.assertEqual(self.client.get(url).json["Turbo"], "missing")
+
+    def test_native_nemotron_uses_the_queue_controls_and_normal_exports(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        token = "test-desktop-token"
+        origin = {"Origin": "http://localhost"}
+        native_headers = {**origin, "X-Transcribo-Token": token}
+        with patch.object(self.module, "DESKTOP_TOKEN", token), patch.object(self.module, "library", library):
+            page = self.client.get("/", headers=native_headers)
+            self.assertEqual(page.status_code, 200)
+            result = self.client.post("/api/jobs", headers=origin, data={
+                "files": (io.BytesIO(b"audio"), "Lezione.m4a"), "model": "Nemotron", "language": "pt",
+            })
+            self.assertEqual(result.status_code, 201)
+            job = self.manager.jobs[result.json["jobs"][0]["id"]]
+            self.assertEqual((job.model, job.language, job.compute_device), ("Nemotron", "pt", "coreml"))
+            job.status, job.phase = "transcribing", "transcription"
+            thread = threading.Thread(target=self.finish, args=(job,), daemon=True)
+            thread.start()
+            try:
+                url = "/api/native/nemotron"
+                self.assertEqual(self.client.get(url).status_code, 403)
+                self.assertEqual(self.client.get(url, headers=native_headers).json, {"id": job.id, "language": "pt"})
+                update = f"{url}/{job.id}"
+                self.assertTrue(self.manager.pause(job.id))
+                self.assertEqual(self.client.post(update, headers=native_headers, json={
+                    "status": "running", "percent": 40, "text": "Prévia",
+                }).json, {"action": "pause"})
+                self.assertEqual((job.status, job.transcript), ("paused", "Prévia"))
+                self.assertTrue(self.manager.resume(job.id))
+                self.assertEqual(self.client.post(update, headers=native_headers, json={
+                    "status": "completed", "text": "Versão final.",
+                }).json, {"action": "continue"})
+                thread.join(3)
+                self.assertEqual((job.status, job.transcript), ("completed", "Versão final."))
+                self.assertEqual(library.entry(job.id)["model"], "Nemotron")
+                self.assertIn("Versão final.", (self.outputs / job.output_file).read_text())
+                self.manager.service.transcribe_prepared.assert_not_called()
+            finally:
+                if thread.is_alive():
+                    self.manager.stop(job.id)
+                    thread.join(3)
+
+    def test_recording_rename_survives_restart_and_whisper_keeps_the_audio(self):
+        root = Path(self.files.name) / "lectures"
+        library = self.module.LectureLibrary(root)
+        entry_id = "a" * 32
+        directory = root / entry_id
+        directory.mkdir(parents=True)
+        manifest = directory / "capture.json"
+        manifest.write_text(json.dumps({
+            "title": "Lecture", "created_at": 42, "status": "recording", "language": "es", "duration": 0,
+        }))
+        audio = directory / "audio.wav"
+        audio.write_bytes(b"0" * 80)
+        (directory / "live.txt").write_text("Testo in diretta.")
+        url = f"/api/library/{entry_id}"
+
+        with patch.object(self.module, "library", library):
+            self.assertEqual(self.client.get(url + "/audio").status_code, 404)
+            renamed = self.client.patch(url, json={"title": "Fisica / Lezione 1"})
+            self.assertEqual(renamed.json["title"], "Fisica / Lezione 1")
+            capture = json.loads(manifest.read_text())
+            manifest.write_text(json.dumps({**capture, "status": "completed", "duration": 1.0}))
+        with patch.object(self.module, "library", self.module.LectureLibrary(root)):
+            self.assertEqual(self.client.get("/api/library").json["entries"][0]["title"], "Fisica / Lezione 1")
+            self.assertEqual(self.client.get(url).json["transcript"].strip(), "Testo in diretta.")
+            with self.client.get(url + "/audio?download=1", headers={"Range": "bytes=0-9"}) as response:
+                self.assertEqual(response.status_code, 206)
+                self.assertIn("Fisica _ Lezione 1.wav", response.headers["Content-Disposition"])
+
+            first = self.client.post(url + "/transcribe")
+            retry = self.client.post(url + "/transcribe")
+            self.assertEqual((first.status_code, retry.status_code), (201, 200))
+            self.assertEqual(first.json["job"]["id"], retry.json["job"]["id"])
+            job = self.manager.jobs[first.json["job"]["id"]]
+            self.assertEqual(job.language, "es")
+            self.finish(job)
+
+            self.assertTrue(audio.exists())
+            self.assertFalse(Path(job.source_path).exists())
+            self.assertEqual(self.client.get(url).json["model"], "Whisper Large")
+            with self.client.get(url + "/transcript?format=html") as response:
+                self.assertIn("<title>Fisica / Lezione 1</title>", response.get_data(as_text=True))
+                self.assertIn("Fisica _ Lezione 1.html", response.headers["Content-Disposition"])
+            self.assertEqual((directory / "live.txt").read_text(), "Testo in diretta.")
+
+            self.assertEqual(self.client.post(url + "/transcribe", json={"model": []}).status_code, 400)
+            turbo = self.client.post(url + "/transcribe", json={"model": "Turbo"}).json["job"]
+            self.assertEqual((turbo["model"], turbo["language"]), ("Turbo", "es"))
+            nemotron_url = url + "/nemotron-transcript"
+            self.assertEqual(self.client.post(nemotron_url, json={"text": "Otro texto."}).status_code, 409)
+            self.finish(self.manager.jobs[turbo["id"]])
+            self.assertEqual(self.client.get(url).json["model"], "Whisper Turbo")
+
+            self.assertEqual(self.client.post(nemotron_url, json={"text": " "}).status_code, 400)
+            self.assertEqual(self.client.get(url).json["model"], "Whisper Turbo")
+            self.assertEqual(self.client.post(nemotron_url, json={"text": "Otro texto."}).status_code, 200)
+            entry = self.client.get(url).json
+            self.assertEqual((entry["model"], entry["transcript"].strip()), ("Nemotron", "Otro texto."))
+            self.assertEqual((entry["created_at"], entry["language"], entry["title"]), (42, "es", "Fisica / Lezione 1"))
+            self.assertEqual(audio.read_bytes(), b"0" * 80)
+
+    def test_a_completed_import_has_a_persistent_editable_title(self):
+        library = self.module.LectureLibrary(Path(self.files.name) / "lectures")
+        with patch.object(self.module, "library", library):
+            queued = self.create().json["jobs"][0]
+            self.finish(self.manager.jobs[queued["id"]])
+            url = f"/api/library/{queued['id']}"
+            self.assertEqual(self.client.patch(url, json={"title": "Nuovo titolo"}).status_code, 200)
+            with self.client.get(url + "/transcript") as response:
+                self.assertIn("Nuovo titolo.txt", response.headers["Content-Disposition"])
+            self.assertEqual(self.client.get(url).json["has_audio"], False)
 
     def test_queue_needs_no_output_format(self):
         response = self.create()

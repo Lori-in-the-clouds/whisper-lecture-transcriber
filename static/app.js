@@ -5,6 +5,7 @@ const stagedWrap = $('#stagedWrap');
 const stagedFiles = $('#stagedFiles');
 const startButton = $('#startButton');
 const mergeFiles = $('#mergeFiles');
+const queuePlayback = $('#queuePlayback') ? new MediaPlayback($('#queuePlayback'), $('#transcriptText')) : null;
 const languageSelect = $('#language');
 const fileTitleTooltip = document.createElement('div');
 fileTitleTooltip.id = 'fileTitleTooltip';
@@ -114,25 +115,29 @@ function addFiles(files) {
   renderStaged();
 }
 
+function updateQueueButton() {
+  startButton.disabled = startButton.classList.contains('loading') || !$('#model').value || !staged.some((item) => item.selected);
+}
+
 function renderStaged() {
   stagedWrap.classList.toggle('is-hidden', !staged.length);
-  startButton.disabled = startButton.classList.contains('loading') || !staged.some((item) => item.selected);
+  updateQueueButton();
   let part = 0;
   stagedFiles.innerHTML = staged.map((item) => {
-    const partLabel = item.selected ? `Part ${++part}` : 'Excluded';
+    const partLabel = item.selected ? t('Part {number}', { number: ++part }) : t('Excluded');
     return `<div class="staged-file" draggable="true" data-id="${item.id}">
       <div class="staged-file-details">
         <span class="drag">⠿</span><label><input type="checkbox" ${item.selected ? 'checked' : ''}><span class="custom-check"></span></label>
         <div class="file-icon">♫</div><div class="file-meta"><strong class="file-title" tabindex="0">${escapeHtml(item.file.name)}</strong><small>${formatBytes(item.file.size)}${mergeFiles.checked ? ` · ${partLabel}` : ''}</small></div>
-        <button class="remove" aria-label="Remove">×</button>
+        <button class="remove" aria-label="${t('Remove')}">×</button>
       </div>
-      <label class="field staged-language"><span>File language</span><select></select></label>
+      <label class="field staged-language"><span>${t('File language')}</span><select></select></label>
     </div>`;
   }).join('');
   stagedFiles.querySelectorAll('.staged-file').forEach((row, index) => {
     const item = staged[index];
     const checkbox = row.querySelector('input');
-    checkbox.setAttribute('aria-label', `Include ${item.file.name}`);
+    checkbox.setAttribute('aria-label', t('Include {file}', { file: item.file.name }));
     checkbox.onchange = () => {
       item.selected = checkbox.checked;
       renderStaged();
@@ -140,7 +145,7 @@ function renderStaged() {
     };
     row.querySelector('.remove').onclick = () => { staged = staged.filter((file) => file !== item); renderStaged(); };
     const select = row.querySelector('select');
-    select.setAttribute('aria-label', `File language for ${item.file.name}`);
+    select.setAttribute('aria-label', t('File language for {file}', { file: item.file.name }));
     select.add(new Option('', ''));
     [...languageSelect.options].forEach((option) => select.add(new Option(option.text, option.value)));
     select.value = item.language;
@@ -170,7 +175,7 @@ function renderStaged() {
 function updateFileLanguageDefaults() {
   const label = languageSelect.selectedOptions[0].text;
   stagedFiles.querySelectorAll('.staged-language select').forEach((select) => {
-    select.options[0].text = `Use default (${label})`;
+    select.options[0].text = t('Use default ({language})', { language: label });
   });
 }
 languageSelect.addEventListener('change', updateFileLanguageDefaults);
@@ -198,13 +203,11 @@ function bindSegmented(id) {
   };
 }
 bindSegmented('#preprocessModes');
-bindSegmented('#preprocessSampleRate');
 bindSegmented('#preprocessWorkers');
 bindSegmented('#computeDevices');
 function syncPreprocessControls() {
   const disabled = !$('#usePreprocessing').checked;
   $('#preprocessModes').classList.toggle('disabled', disabled);
-  $('#preprocessSampleRateSetting').classList.toggle('disabled', disabled);
   $('#preprocessWorkerSetting').classList.toggle('disabled', disabled);
 }
 $('#usePreprocessing').onchange = syncPreprocessControls;
@@ -217,12 +220,26 @@ mergeFiles.addEventListener('change', syncMergeControls);
 window.addEventListener('pageshow', syncMergeControls);
 syncMergeControls();
 
+function syncComputeDevice() {
+  const nativeDevice = $('#coreMLDevice');
+  if (!nativeDevice) return;
+  const usesCoreML = $('#model').value === 'Nemotron';
+  $('#computeDevices').classList.toggle('is-hidden', usesCoreML);
+  nativeDevice.classList.toggle('is-hidden', !usesCoreML);
+}
+$('#model').addEventListener('change', () => {
+  syncComputeDevice();
+  updateQueueButton();
+});
+window.addEventListener('pageshow', syncComputeDevice);
+syncComputeDevice();
+
 startButton.onclick = async () => {
   const chosen = staged.filter((item) => item.selected);
-  if (!chosen.length) return;
+  if (!chosen.length || !$('#model').value) return;
   startButton.disabled = true;
   startButton.classList.add('loading');
-  $('#formError').textContent = '';
+  showInterfaceMessage($('#formError'), '');
   const form = new FormData();
   const merge = mergeFiles.checked;
   chosen.forEach((item) => {
@@ -234,21 +251,23 @@ startButton.onclick = async () => {
   form.append('compute_device', $('#computeDevices .active').dataset.value);
   form.append('use_preprocessing', $('#usePreprocessing').checked);
   form.append('preprocessing_mode', $('#preprocessModes .active').dataset.value);
-  form.append('preprocessing_sample_rate', $('#preprocessSampleRate .active').dataset.value);
   form.append('preprocessing_workers', $('#preprocessWorkers .active').dataset.value);
   form.append('keep_processed_audio', $('#keepProcessed').checked);
+  if ($('#keepOriginalMedia')) form.append('keep_media', $('#keepOriginalMedia').checked);
   form.append('merge_requested', merge);
   form.append('merge_name', $('#mergeName').value || 'merged_lectures');
   try {
     const data = await requestJson('/api/jobs', { method: 'POST', body: form });
     selectedPreviewId = data.jobs[0]?.id;
+    window.dispatchEvent(new Event('transcribo:queue-preview'));
     staged = staged.filter((item) => !chosen.includes(item));
     renderStaged();
   } catch (error) {
-    $('#formError').textContent = error.message;
+    showInterfaceMessage($('#formError'), error.message);
+    if (error.status === 409) window.dispatchEvent(new Event('transcribo:folder-unavailable'));
   } finally {
     startButton.classList.remove('loading');
-    startButton.disabled = !staged.some((item) => item.selected);
+    updateQueueButton();
   }
 };
 
@@ -382,7 +401,14 @@ function renderTranscript(job, jobs) {
   const key = job ? (job.merge_requested ? `group:${job.group_id}` : `job:${job.id}`) : null;
   const changed = key !== previewKey;
   const anchor = !changed && navigationPartId ? document.getElementById(navigationPartId) : null;
-  const followEnd = !changed && !anchor && transcriptArticle.scrollHeight - transcriptArticle.scrollTop - transcriptArticle.clientHeight < 48;
+  const followEnd = !changed && !anchor && (!queuePlayback?.player || queuePlayback.player.paused)
+    && transcriptArticle.scrollHeight - transcriptArticle.scrollTop - transcriptArticle.clientHeight < 48;
+  const playable = parts.length ? parts : job ? [job] : [];
+  queuePlayback?.setParts(key, playable.map((part) => {
+    const temporary = !['completed', 'failed', 'cancelled'].includes(part.status);
+    return (temporary || (part.status === 'completed' && (part.keep_media || part.recording_id)))
+      ? { kind: part.media_kind, url: `/api/jobs/${part.id}/media` } : {};
+  }), Math.max(0, playable.findIndex((part) => part.id === job?.id)));
   if (changed || !job) {
     cancelPartNavigation();
     transcriptArticle.replaceChildren();
@@ -399,15 +425,12 @@ function renderTranscript(job, jobs) {
         section.className = 'transcript-part';
         section.id = `transcript-part-${part.id}`;
         const heading = document.createElement('h2');
-        heading.textContent = `Part ${index + 1}`;
         const body = document.createElement('div');
         body.className = 'transcript-part-body';
         section.append(heading, body);
         transcriptArticle.append(section);
         const button = document.createElement('button');
         button.type = 'button';
-        button.setAttribute('aria-label', `Part ${index + 1}`);
-        button.title = `Part ${index + 1}`;
         button.setAttribute('aria-controls', section.id);
         button.innerHTML = '<span class="part-line" aria-hidden="true"></span>';
         partNavigator.append(button);
@@ -415,17 +438,30 @@ function renderTranscript(job, jobs) {
       transcriptArticle.dataset.parts = signature;
     }
     parts.forEach((part, index) => {
-      const body = transcriptArticle.children[index].querySelector('.transcript-part-body');
+      const section = transcriptArticle.children[index];
+      const body = section.querySelector('.transcript-part-body');
+      const label = t('Part {number}', { number: index + 1 });
       const text = part.transcript || '';
-      if (body.textContent !== text) body.textContent = text;
+      if (section.firstElementChild.textContent !== label) section.firstElementChild.textContent = label;
+      if (queuePlayback) queuePlayback.bindText(body, index, text, part.cues);
+      else {
+        const localized = localizeTranscriptText(text);
+        if (body.textContent !== localized) body.textContent = localized;
+      }
+      body.dataset.emptyLabel = t('The transcript for this part will appear here.');
       const button = partNavigator.children[index];
+      button.setAttribute('aria-label', label);
+      button.title = label;
       button.classList.toggle('is-pending', !text.trim());
       button.classList.toggle('has-error', part.status === 'failed');
     });
   } else {
     delete transcriptArticle.dataset.parts;
-    const text = job?.transcript || '';
-    if (transcriptArticle.textContent !== text) transcriptArticle.textContent = text;
+    if (queuePlayback) queuePlayback.bindText(transcriptArticle, 0, job?.transcript || '', job?.cues);
+    else {
+      const text = localizeTranscriptText(job?.transcript || '');
+      if (transcriptArticle.textContent !== text) transcriptArticle.textContent = text;
+    }
   }
   const hasText = parts.length > 0 || Boolean(job?.transcript);
   $('#emptyPreview').classList.toggle('is-hidden', hasText);
@@ -437,6 +473,7 @@ function renderTranscript(job, jobs) {
   else if (anchor?.isConnected) alignNavigationPart();
   else if (followEnd) transcriptArticle.scrollTop = transcriptArticle.scrollHeight;
   scheduleActivePart();
+  queuePlayback?.highlight();
 }
 
 function transcriptName(stem, job, language = (job.language || 'en').toLowerCase()) {
@@ -450,13 +487,18 @@ function queuedTranscriptName(job) {
   return transcriptName(sourceStem, job);
 }
 
-function downloadPicker(filename) {
-  const url = `/download/${encodeURIComponent(filename)}`;
+function transcriptDownloadLinks(filename, libraryId) {
+  const url = libraryId ? `/api/library/${encodeURIComponent(libraryId)}/transcript`
+    : `/download/${encodeURIComponent(filename)}`;
   const formats = [['txt', 'Plain text'], ['md', 'Markdown'], ['html', 'HTML']];
+  return formats.map(([format, label]) =>
+    `<a href="${url}?format=${format}"><span data-i18n="${label}">${t(label)}</span><small>.${format}</small></a>`).join('');
+}
+
+function downloadPicker(filename, libraryId = null) {
   return `<details class="download-picker">
-    <summary class="secondary-button">Download <span class="download-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span></summary>
-    <div class="download-options" aria-label="Download format">${formats.map(([format, label]) =>
-      `<a href="${url}?format=${format}"><span>${label}</span><small>.${format}</small></a>`).join('')}</div>
+    <summary class="secondary-button"><span data-i18n="Download">${t('Download')}</span><span class="download-chevron" aria-hidden="true"><svg viewBox="0 0 16 16"><path d="m4 6 4 4 4-4"/></svg></span></summary>
+    <div class="download-options" aria-label="${t('Download format')}" data-i18n-aria-label="Download format">${transcriptDownloadLinks(filename, libraryId)}</div>
   </details>`;
 }
 
@@ -482,13 +524,14 @@ document.addEventListener('toggle', (event) => {
 }, true);
 
 function renderReadyFiles(jobs, mergedOutputs) {
-  const files = [...new Set([
-    ...Object.values(mergedOutputs),
-    ...jobs.filter((job) => job.status === 'completed' && job.output_file).map((job) => job.output_file),
-  ])];
+  const outputs = new Map([
+    ...Object.entries(mergedOutputs).map(([id, name]) => [name, lastState.merged_library_ids?.[id]]),
+    ...jobs.filter((job) => job.status === 'completed' && job.output_file).map((job) => [job.output_file, job.library_id]),
+  ]);
+  const files = [...outputs.keys()];
   $('#readyFilesSection').classList.toggle('is-hidden', !files.length);
   const list = $('#readyFiles');
-  const signature = JSON.stringify(files);
+  const signature = JSON.stringify([interfaceLocale(), files]);
   if (list.dataset.signature === signature) return;
   const existing = new Map([...list.children].map((row) => [row.dataset.file, row]));
   files.forEach((filename, index) => {
@@ -497,11 +540,11 @@ function renderReadyFiles(jobs, mergedOutputs) {
       row = document.createElement('li');
       row.className = 'ready-file';
       row.dataset.file = filename;
-      row.innerHTML = `<span class="ready-file-name file-title" tabindex="0"></span>${downloadPicker(filename)}`;
+      row.innerHTML = `<span class="ready-file-name file-title" tabindex="0"></span>${downloadPicker(filename, outputs.get(filename))}`;
       const name = row.querySelector('.ready-file-name');
       name.textContent = filename.replace(/\.[^.]+$/, '');
-      row.querySelector('summary').title = `Download ${name.textContent}`;
     }
+    row.querySelector('summary').title = t('Download {file}', { file: row.querySelector('.ready-file-name').textContent });
     if (list.children[index] !== row) list.insertBefore(row, list.children[index] || null);
   });
   const included = new Set(files);
@@ -510,20 +553,26 @@ function renderReadyFiles(jobs, mergedOutputs) {
 }
 
 function statusText(job) {
-  if (job.status === 'failed') return job.error || 'Transcription failed';
-  if (job.status === 'completed' && job.merge_requested) return 'Part completed';
-  if (job.status === 'preprocessing') return `Preprocessing · ${Math.round(job.preprocessing_progress)}%`;
-  if (job.status === 'ready') return 'Ready for transcription';
-  if (job.status === 'transcribing') return `${job.device_fallback ? 'GPU unavailable · CPU fallback' : 'Transcribing'} · ${Math.round(job.transcription_progress)}%`;
-  if (job.status === 'paused') return job.phase === 'preprocessing' ? `Paused · ${Math.round(job.preprocessing_progress)}%` : `Paused · ${Math.round(job.transcription_progress)}%`;
-  return ({ queued: 'Waiting · drag to reorder', pausing: 'Pausing…', stopping: 'Stopping…', completed: 'Completed', cancelled: 'Cancelled' })[job.status];
+  if (job.status === 'failed') return interfaceError(job.error, 'Transcription failed');
+  if (job.status === 'completed' && job.merge_requested) return t('Part completed');
+  if (job.status === 'preprocessing') return `${t('Preprocessing')} · ${Math.round(job.preprocessing_progress)}%`;
+  if (job.status === 'ready') return t('Ready for transcription');
+  if (job.status === 'transcribing') {
+    if (job.model === 'Nemotron') return t('Transcribing with Nemotron · {percent}%', { percent: Math.round(job.transcription_progress) });
+    return `${t(job.device_fallback ? 'GPU unavailable · CPU fallback' : 'Transcribing')} · ${Math.round(job.transcription_progress)}%`;
+  }
+  if (job.status === 'paused') {
+    const progress = job.phase === 'preprocessing' ? job.preprocessing_progress : job.transcription_progress;
+    return `${t('Paused')} · ${Math.round(progress)}%`;
+  }
+  return t(({ queued: 'Waiting · drag to reorder', pausing: 'Pausing…', stopping: 'Stopping…', completed: 'Completed', cancelled: 'Cancelled' })[job.status]);
 }
 
 function pauseControl(job) {
   if (![...runningStatuses, 'pausing', 'paused'].includes(job.status)) return '';
   const resume = ['pausing', 'paused'].includes(job.status);
   const action = resume ? 'resume' : 'pause';
-  const label = resume ? 'Resume job' : 'Pause job';
+  const label = t(resume ? 'Resume job' : 'Pause job');
   const icon = resume
     ? '<path d="M8 5v14l11-7L8 5Z"/>'
     : '<path d="M7 5h4v14H7V5Zm6 0h4v14h-4V5Z"/>';
@@ -532,7 +581,7 @@ function pauseControl(job) {
 
 function trashControl(job) {
   if (job.status === 'stopping') return '';
-  return `<button class="cancel" type="button" title="Delete from queue" aria-label="Delete ${escapeHtml(job.source_name)} from queue"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v7h2v-7h-2Zm4 0v7h2v-7h-2Z"/></svg></button>`;
+  return `<button class="cancel" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3h6l1 2h4v2H4V5h4l1-2Zm-3 6h12l-1 12H7L6 9Zm4 2v7h2v-7h-2Zm4 0v7h2v-7h-2Z"/></svg></button>`;
 }
 
 async function persistQueueOrder() {
@@ -540,7 +589,7 @@ async function persistQueueOrder() {
   try {
     await requestJson('/api/queue', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ order }) });
   } catch (error) {
-    $('#formError').textContent = error.message;
+    showInterfaceMessage($('#formError'), error.message);
     loadState();
   }
 }
@@ -548,16 +597,20 @@ async function persistQueueOrder() {
 async function requestJson(url, options = {}) {
   const response = await fetch(url, options);
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || 'Unable to update the queue.');
+  if (!response.ok) {
+    const error = new Error(data.error || 'Unable to update the queue.');
+    error.status = response.status;
+    throw error;
+  }
   return data;
 }
 
 async function runJobAction(url, options) {
   try {
-    $('#formError').textContent = '';
+    showInterfaceMessage($('#formError'), '');
     await requestJson(url, options);
   } catch (error) {
-    $('#formError').textContent = error.message;
+    showInterfaceMessage($('#formError'), error.message);
     loadState();
   }
 }
@@ -566,7 +619,7 @@ async function loadState() {
   try {
     renderState(await requestJson('/api/state'));
   } catch (error) {
-    $('#formError').textContent = 'Unable to connect to the transcription service.';
+    showInterfaceMessage($('#formError'), 'Unable to connect to the transcription service.');
   }
 }
 
@@ -583,6 +636,7 @@ function bindQueueInteractions() {
       runJobAction(`${url}/${button.dataset.action}`, { method: 'POST' });
     } else if (!button && !row.classList.contains('dragging')) {
       selectedPreviewId = row.dataset.id;
+      window.dispatchEvent(new Event('transcribo:queue-preview'));
       renderState(lastState);
     }
   };
@@ -590,6 +644,7 @@ function bindQueueInteractions() {
     if ((event.key === 'Enter' || event.key === ' ') && event.target.matches('.queue-item')) {
       event.preventDefault();
       selectedPreviewId = event.target.dataset.id;
+      window.dispatchEvent(new Event('transcribo:queue-preview'));
       renderState(lastState);
     }
   };
@@ -673,7 +728,7 @@ function renderQueue(jobs) {
     }
   }
   if (!jobs.length) {
-    if (!queue.firstElementChild) queue.innerHTML = '<div class="queue-empty"><p>No audio in queue</p></div>';
+    if (!queue.firstElementChild) queue.innerHTML = `<div class="queue-empty"><p data-i18n="No audio in queue">${t('No audio in queue')}</p></div>`;
     return;
   }
   queue.querySelector('.queue-empty')?.remove();
@@ -692,20 +747,26 @@ function renderQueue(jobs) {
       }
       row.innerHTML = `
         <span class="queue-state" aria-hidden="true"></span>
-        <span class="queue-copy"><strong class="file-title"></strong><small>${job.merge_requested ? '<em>Merge group</em> · ' : ''}<span class="queue-status"></span></small><i><b></b></i></span>
+        <span class="queue-copy"><strong class="file-title"></strong><small>${job.merge_requested ? `<em data-i18n="Merge group">${t('Merge group')}</em> · ` : ''}<span class="queue-status"></span></small><i><b></b></i></span>
         <span class="queue-actions"></span>`;
       entry = { row };
       queueRows.set(job.id, entry);
     }
     const { row } = entry;
     row.classList.toggle('selected', job.id === selectedPreviewId);
-    if (row.dataset.status !== job.status) {
+    if (row.dataset.status !== job.status || entry.locale !== interfaceLocale()) {
       row.dataset.status = job.status;
       row.draggable = job.status === 'queued';
       const state = row.querySelector('.queue-state');
       state.className = `queue-state ${job.status}`;
       state.innerHTML = statusIcon(job.status);
       row.querySelector('.queue-actions').innerHTML = pauseControl(job) + trashControl(job);
+      const remove = row.querySelector('.cancel');
+      if (remove) {
+        remove.title = t('Delete from queue');
+        remove.setAttribute('aria-label', t('Delete {file} from queue', { file: job.source_name }));
+      }
+      entry.locale = interfaceLocale();
     }
     const title = queuedTranscriptName(job);
     const status = statusText(job);
@@ -730,6 +791,7 @@ function renderState(state) {
   renderPreview(jobs.find((job) => job.id === selectedPreviewId), jobs, state.merged_outputs);
   renderReadyFiles(jobs, state.merged_outputs);
   refreshFileTitle();
+  window.dispatchEvent(new CustomEvent('transcribo:queue', { detail: state }));
 }
 
 function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.merged_outputs) {
@@ -744,7 +806,7 @@ function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.mer
     document.body.classList.remove('is-transcribing');
     document.body.classList.remove('preview-completed');
     stop.classList.add('is-hidden');
-    previewTitle.textContent = 'No audio selected';
+    previewTitle.textContent = t('No audio selected');
     $('#preprocessingBar').style.width = '0%';
     $('#preprocessingLabel').textContent = '0%';
     $('#transcriptionBar').style.width = '0%';
@@ -769,20 +831,22 @@ function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.mer
   if (previewTitle.textContent !== title) previewTitle.textContent = title;
   const preprocessing = displayJob.use_preprocessing ? displayJob.preprocessing_progress : 100;
   $('#preprocessingBar').style.width = `${preprocessing}%`;
-  $('#preprocessingLabel').textContent = displayJob.use_preprocessing ? `${Math.round(preprocessing)}%` : 'Skipped';
+  $('#preprocessingLabel').textContent = displayJob.use_preprocessing ? `${Math.round(preprocessing)}%` : t('Skipped');
   $('#transcriptionBar').style.width = `${displayJob.transcription_progress}%`;
   $('#transcriptionLabel').textContent = `${Math.round(displayJob.transcription_progress)}%`;
   renderTranscript(job, jobs);
   stop.classList.toggle('is-hidden', !activeJob || ![...runningStatuses, 'pausing', 'paused', 'stopping'].includes(activeJob.status));
   stop.disabled = activeJob?.status === 'stopping';
-  stop.textContent = activeJob?.status === 'stopping' ? 'Stopping…' : (activeJob?.phase === 'preprocessing' ? 'Stop preprocessing' : 'Stop transcription');
+  stop.textContent = t(activeJob?.status === 'stopping' ? 'Stopping…' : (activeJob?.phase === 'preprocessing' ? 'Stop preprocessing' : 'Stop transcription'));
   const download = $('#downloadCurrent');
   const outputFile = isMerge ? mergedOutputs[job.group_id] : job.output_file;
-  document.body.classList.toggle('preview-completed', Boolean(outputFile));
-  download.classList.toggle('is-hidden', !outputFile);
-  if (download.dataset.file !== (outputFile || '')) {
-    download.innerHTML = outputFile ? downloadPicker(outputFile) : '';
-    download.dataset.file = outputFile || '';
+  const libraryId = isMerge ? lastState.merged_library_ids?.[job.group_id] : job.library_id;
+  document.body.classList.toggle('preview-completed', Boolean(outputFile || libraryId));
+  download.classList.toggle('is-hidden', !outputFile && !libraryId);
+  const downloadKey = libraryId || outputFile || '';
+  if (download.dataset.file !== downloadKey) {
+    download.innerHTML = downloadKey ? downloadPicker(outputFile, libraryId) : '';
+    download.dataset.file = downloadKey;
   }
 }
 
@@ -798,6 +862,10 @@ $('#drawerToggle').onclick = () => setDrawer(document.body.classList.contains('d
 $('#drawerBackdrop').onclick = () => setDrawer(false);
 
 loadState();
+window.addEventListener('transcribo:interface-language', () => {
+  renderStaged();
+  renderState(lastState);
+});
 const eventStream = new EventSource('/api/events');
 let pendingStateData = null;
 let stateFrame = null;

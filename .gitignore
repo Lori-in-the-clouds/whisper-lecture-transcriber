@@ -8,3 +8,6 @@
 /data
 /__pycache__
 *.pyc
+/build/
+/.build/
+/dist/

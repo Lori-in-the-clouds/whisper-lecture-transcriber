@@ -103,7 +103,8 @@ class TranscriptionService:
                             on_phase: PhaseCallback = lambda _phase, _progress: None,
                             should_cancel: Callable[[], bool] = lambda: False,
                             should_pause: Callable[[], bool] = lambda: False,
-                            on_pause_state: Callable[[bool], None] = lambda _paused: None) -> str:
+                            on_pause_state: Callable[[bool], None] = lambda _paused: None,
+                            on_words: Callable[[list[dict]], None] | None = None) -> str:
         """Transcribe an original or already-preprocessed file on the single MLX worker."""
         if self.engine_name != "mlx":
             raise RuntimeError("This app requires macOS with mlx-whisper installed")
@@ -117,13 +118,35 @@ class TranscriptionService:
             on_phase("transcription", 0.0)
             return self._transcribe_mlx_chunks(
                 Path(audio).resolve(), model, language, on_update, should_cancel,
-                should_pause, on_pause_state,
+                should_pause, on_pause_state, on_words,
             )
         finally:
             mx.set_default_device(previous_device)
 
     def health(self) -> dict[str, object]:
         return {"engine": self.engine_name, "native_mlx": self.engine_name == "mlx"}
+
+    @staticmethod
+    def prepare_nemotron_input(audio: Path, destination: Path, should_cancel: Callable[[], bool]) -> None:
+        command = [
+            "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(audio),
+            "-vn", "-ac", "1", "-ar", "16000",
+        ]
+        if audio.suffix.lower() in {".mp4", ".mov"}:
+            command.extend(["-af", "aresample=async=1:first_pts=0"])
+        command.extend(["-c:a", "pcm_s16le", str(destination)])
+        with subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as process:
+            while True:
+                try:
+                    _, error = process.communicate(timeout=0.25)
+                    break
+                except subprocess.TimeoutExpired:
+                    if should_cancel():
+                        process.kill()
+                        raise TranscriptionCancelled()
+            if process.returncode:
+                logger.warning("Nemotron input conversion failed: %s", error.decode(errors="replace").strip())
+                raise RuntimeError("Could not prepare this audio file for Nemotron.")
 
     @staticmethod
     def is_metal_gpu_error(exc: BaseException) -> bool:
@@ -164,6 +187,8 @@ class TranscriptionService:
             f"{legacy.get_preprocessing_filter_chain(source, mode)},aresample={target_sample_rate},"
             f"aformat=sample_fmts=s16:sample_rates={target_sample_rate},asetnsamples=n=4096:p=0"
         )
+        if source.suffix.lower() in {".mp4", ".mov"}:
+            filter_chain = "aresample=async=1:first_pts=0," + filter_chain
         command = [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-i", str(source),
             "-vn", "-ac", "1", "-ar", target_sample_rate,
@@ -240,11 +265,13 @@ class TranscriptionService:
 
     def _transcribe_mlx_chunks(self, audio: Path, model: str, language: str, on_update: UpdateCallback,
                                should_cancel: Callable[[], bool], should_pause: Callable[[], bool],
-                               on_pause_state: Callable[[bool], None]) -> str:
+                               on_pause_state: Callable[[bool], None],
+                               on_words: Callable[[list[dict]], None] | None = None) -> str:
         duration = max(legacy.get_audio_duration(audio), 0.01)
         chunk_duration, overlap = 30.0, 1.5
         stride = chunk_duration - overlap
         start, transcript = 0.0, ""
+        words = []
         decode_language = None if language == "auto" else language
 
         def checkpoint() -> None:
@@ -252,7 +279,7 @@ class TranscriptionService:
             if should_cancel():
                 raise TranscriptionCancelled()
 
-        def decode_interval(offset: float, length: float) -> str:
+        def decode_interval(offset: float, length: float) -> tuple[str, list[dict]]:
             checkpoint()
             waveform = self._read_audio_chunk(audio, offset, length)
             # Both passes use the same waveform. The second starts with sampling
@@ -262,45 +289,59 @@ class TranscriptionService:
                 try:
                     text = legacy.decode_mlx(
                         waveform, model=model, language=decode_language, temperature=temperatures,
+                        **({"with_timing": True} if on_words is not None else {}),
                     )
                 except legacy.RepetitiveTranscriptionError:
                     logger.warning("Repetition in audio interval %.2f–%.2f s (temperatures %s)",
                                    offset, offset + length, temperatures)
                     continue
                 checkpoint()
-                return text.strip()
+                if isinstance(text, tuple):
+                    content, timings = text
+                    return content.strip(), [
+                        {**item, "startTime": offset + item["startTime"], "endTime": offset + item["endTime"]}
+                        for item in timings
+                    ]
+                return text.strip(), []
             checkpoint()
             # Decode shorter intervals from the source to preserve the FFmpeg seek
             # and resampling behavior. These halves are contiguous.
             if length > 7.5:
                 half = length / 2
-                left = decode_interval(offset, half)
-                right = decode_interval(offset + half, length - half)
-                return " ".join(part for part in (left, right) if part)
+                left, left_words = decode_interval(offset, half)
+                right, right_words = decode_interval(offset + half, length - half)
+                return " ".join(part for part in (left, right) if part), left_words + right_words
             logger.warning("Audio interval %.2f–%.2f s skipped after all recovery attempts", offset, offset + length)
             return (f"[UNTRANSCRIBED AUDIO {offset:.2f}–{offset + length:.2f} s: "
-                    "persistent repetition after all recovery attempts]")
+                    "persistent repetition after all recovery attempts]"), []
 
         while start < duration:
             length = min(chunk_duration, duration - start)
-            text = decode_interval(start, length)
+            text, chunk_words = decode_interval(start, length)
             if text:
-                transcript = self._merge_overlapping_text(transcript, text)
+                merged = self._merge_overlapping_text(transcript, text)
+                overlap = len(transcript.split()) + len(text.split()) - len(merged.split())
+                words.extend(chunk_words[max(0, overlap):])
+                transcript = merged
             elapsed = min(duration, start + length)
             on_update(transcript, min(99.0, elapsed / duration * 100))
             if elapsed >= duration:
                 break
             start += stride
         self._wait_while_paused(should_pause, should_cancel, on_pause_state)
+        if on_words is not None:
+            on_words(words)
         return transcript.strip()
 
     @staticmethod
     def _read_audio_chunk(audio: Path, offset: float, length: float) -> np.ndarray:
         command = [
             "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-            "-ss", f"{offset:.6f}", "-i", str(audio), "-t", f"{length:.6f}",
-            "-vn", "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", "-f", "s16le", "pipe:1",
+            "-ss", f"{offset:.6f}", "-i", str(audio), "-t", f"{length:.6f}", "-vn", "-ac", "1", "-ar", "16000",
         ]
+        if audio.suffix.lower() in {".mp4", ".mov"}:
+            command.extend(["-af", "aresample=async=1:first_pts=0"])
+        command.extend(["-c:a", "pcm_s16le", "-f", "s16le", "pipe:1"])
         completed = subprocess.run(command, capture_output=True)
         if completed.returncode != 0:
             error = completed.stderr.decode(errors="replace").strip()

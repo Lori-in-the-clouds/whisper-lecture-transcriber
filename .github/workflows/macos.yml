@@ -1,0 +1,146 @@
+name: Transcribo for macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.version.outputs.value }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+          architecture: arm64
+      - name: Install wheels compatible with macOS 14
+        run: |
+          python -m pip download --only-binary=:all: --platform macosx_14_0_arm64 --dest build/wheels -r macos/requirements.txt
+          python -m pip install --no-index --find-links build/wheels -r macos/requirements.txt
+      - name: Run existing and desktop tests
+        run: |
+          bash macos/build-ffmpeg.sh
+          export PATH="$(bash macos/build-ffmpeg.sh --print-source-dir):$PATH"
+          python -m unittest discover -s tests
+      - name: Determine version
+        id: version
+        run: |
+          version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macos/Info.plist)"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Release tag $GITHUB_REF_NAME must match the app version (v$version)."
+            exit 1
+          fi
+          printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Import Apple Developer ID
+        if: github.event_name == 'push'
+        env:
+          CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+        run: |
+          set -euo pipefail
+          : "${CERTIFICATE_BASE64:?Missing MACOS_CERTIFICATE_BASE64}" "${CERTIFICATE_PASSWORD:?Missing MACOS_CERTIFICATE_PASSWORD}" "${MACOS_SIGN_IDENTITY:?Missing MACOS_SIGN_IDENTITY}"
+          keychain="$RUNNER_TEMP/transcribo-signing.keychain-db"
+          password="$(openssl rand -hex 24)"
+          printf '%s' "$CERTIFICATE_BASE64" | base64 -D > "$RUNNER_TEMP/transcribo.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/transcribo.p12" -P "$CERTIFICATE_PASSWORD" -k "$keychain" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain"
+          security list-keychains -d user -s "$keychain"
+          rm "$RUNNER_TEMP/transcribo.p12"
+      - name: Build and verify disk image
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+          MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" != push ]]; then unset MACOS_SIGN_IDENTITY; fi
+          bash macos/build-dmg.sh "$VERSION"
+      - name: Verify the installed app and smoke test the packaged backend
+        run: |
+          test_dir="$(mktemp -d)"
+          mkdir "$test_dir/mount" "$test_dir/install"
+          hdiutil attach -nobrowse -readonly -mountpoint "$test_dir/mount" dist/Transcribo-macOS-arm64.dmg
+          trap 'hdiutil detach "$test_dir/mount"; rm -rf "$test_dir"' EXIT
+          cp -RP "$test_dir/mount/Transcribo.app" "$test_dir/install/Transcribo.app"
+          codesign --verify --deep --strict "$test_dir/install/Transcribo.app"
+          python macos/smoke-test.py "$test_dir/install/Transcribo.app"
+      - name: Notarize and staple the DMG
+        if: github.event_name == 'push'
+        env:
+          NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
+          NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          : "${NOTARY_KEY_BASE64:?Missing APPLE_NOTARY_KEY_BASE64}" "${NOTARY_KEY_ID:?Missing APPLE_NOTARY_KEY_ID}" "${NOTARY_ISSUER:?Missing APPLE_NOTARY_ISSUER}"
+          key="$RUNNER_TEMP/AuthKey_$NOTARY_KEY_ID.p8"
+          trap 'rm -f "$key"' EXIT
+          umask 077
+          printf '%s' "$NOTARY_KEY_BASE64" | base64 -D > "$key"
+          dmg=dist/Transcribo-macOS-arm64.dmg
+          xcrun notarytool submit "$dmg" --key "$key" --key-id "$NOTARY_KEY_ID" --issuer "$NOTARY_ISSUER" --wait
+          xcrun stapler staple "$dmg"
+          xcrun stapler validate "$dmg"
+      - name: Sign the in-app update feed
+        if: github.event_name == 'push'
+        env:
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          set -euo pipefail
+          : "${SPARKLE_PRIVATE_ED_KEY:?Missing SPARKLE_PRIVATE_ED_KEY}"
+          bash macos/generate-appcast.sh dist "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/v$VERSION/"
+      - name: Generate checksums
+        run: |
+          cd dist
+          assets=(Transcribo-macOS-arm64.dmg ffmpeg-*.tar.xz)
+          if [[ -f appcast.xml ]]; then assets+=(appcast.xml); fi
+          shasum -a 256 "${assets[@]}" > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: transcribo-macos-arm64
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: transcribo-macos-arm64
+          path: dist
+      - name: Publish to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          if draft="$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null)"; then
+            if [[ "$draft" == false ]]; then exit 0; fi
+          else
+            gh release create "$tag" --verify-tag --draft --generate-notes --title "Transcribo $VERSION"
+          fi
+          gh release upload "$tag" dist/Transcribo-macOS-arm64.dmg dist/appcast.xml dist/ffmpeg-*.tar.xz dist/SHA256SUMS.txt --clobber
+          gh release edit "$tag" --draft=false --latest

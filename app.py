@@ -1,12 +1,18 @@
 from __future__ import annotations
 
 import json
+import logging
+import mimetypes
 import os
 import re
+import secrets
+import shutil
+import subprocess
 import threading
 import time
 import uuid
 from dataclasses import asdict, dataclass, field
+from contextlib import suppress
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -14,22 +20,73 @@ from typing import Any
 from flask import Flask, Response, jsonify, render_template, request, send_file, send_from_directory
 from werkzeug.utils import secure_filename
 
+from desktop_settings import DesktopSettings
+from lecture_library import LectureLibrary, write_atomic
 from output_naming import transcript_output_stem
 from transcript_export import OUTPUT_MIME_TYPES, render_transcript
+from transcript_timing import timed_cues
 from transcription_service import TranscriptionCancelled, TranscriptionService
+from whisper_models import WHISPER_REPOS, WhisperDownloads
 
+logger = logging.getLogger(__name__)
 BASE_DIR = Path(__file__).resolve().parent
+INTERFACE_TRANSLATIONS = json.loads((BASE_DIR / "static" / "i18n.it.json").read_text(encoding="utf-8"))
 DATA_DIR = Path(os.getenv("TRANSCRIBER_DATA_DIR", BASE_DIR / "data")).resolve()
-UPLOAD_DIR, OUTPUT_DIR, PROCESSED_DIR = DATA_DIR / "uploads", DATA_DIR / "transcriptions", DATA_DIR / "processed_audio"
-for directory in (UPLOAD_DIR, OUTPUT_DIR, PROCESSED_DIR):
+UPLOAD_DIR = Path(os.getenv("TRANSCRIBER_UPLOAD_DIR", DATA_DIR / "uploads")).resolve()
+OUTPUT_DIR, PROCESSED_DIR = DATA_DIR / "transcriptions", DATA_DIR / "processed_audio"
+DESKTOP_TOKEN = os.getenv("TRANSCRIBER_DESKTOP_TOKEN")
+for directory in (UPLOAD_DIR, PROCESSED_DIR, DATA_DIR if DESKTOP_TOKEN else OUTPUT_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".mp4", ".mov"}
 MAX_PREPROCESSING_WORKERS = 4
 DEFAULT_LANGUAGE = "en"
 LANGUAGE_OPTIONS = {
     "en": "English", "it": "Italian", "fr": "French", "de": "German",
-    "es": "Spanish", "auto": "Auto detect",
+    "es": "Spanish", "pt": "Portuguese", "auto": "Auto detect",
 }
+
+
+def model_label(model: str) -> str:
+    return model if model == "Nemotron" else f"Whisper {model}"
+
+
+desktop_settings = DesktopSettings(DATA_DIR / "settings.json", set(LANGUAGE_OPTIONS)) if DESKTOP_TOKEN else None
+library = LectureLibrary(DATA_DIR / "lectures") if DESKTOP_TOKEN else None
+
+
+def transcript_part_heading() -> str:
+    key = "Part {number}"
+    if desktop_settings and desktop_settings.snapshot()["interface_language"] == "it":
+        return INTERFACE_TRANSLATIONS[key]
+    return key
+
+
+def refresh_finder(entry_id: str, parent: Path | None) -> None:
+    if not library:
+        return
+    try:
+        library.publish_to_finder(entry_id, parent, part_heading=transcript_part_heading())
+    except OSError:
+        logger.exception("Could not save Finder files for lecture %s", entry_id)
+
+
+def describe_media(file: Path, name: str) -> tuple[str, str]:
+    extension = Path(name).suffix.lower()
+    if extension in {".mp4", ".mov"}:
+        try:
+            output = subprocess.check_output(
+                ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type:stream_disposition=attached_pic", "-of", "json", str(file)],
+                stderr=subprocess.DEVNULL, timeout=15,
+            )
+            streams = json.loads(output).get("streams", [])
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            raise ValueError("This video file could not be opened.") from error
+        if not any(item.get("codec_type") == "audio" for item in streams):
+            raise ValueError("This video has no audio track to transcribe.")
+        if any(item.get("codec_type") == "video" and not item.get("disposition", {}).get("attached_pic") for item in streams):
+            return "video", "video/mp4" if extension == ".mp4" else "video/quicktime"
+        return "audio", "audio/mp4"
+    return "audio", mimetypes.guess_type(name)[0] or "application/octet-stream"
 
 
 @dataclass
@@ -58,6 +115,13 @@ class Job:
     device_fallback: bool = False
     remove_requested: bool = False
     created_at: float = field(default_factory=time.time)
+    recording_id: str | None = None
+    library_id: str | None = None
+    recording_part: int = 0
+    keep_media: bool = False
+    media_kind: str = "audio"
+    media_type: str = "audio/wav"
+    cues: list[dict] = field(default_factory=list)
 
 
 class QueueManager:
@@ -66,6 +130,10 @@ class QueueManager:
         self.order: list[str] = []
         self.group_order: dict[str, list[str]] = {}
         self.group_outputs: dict[str, str] = {}
+        self.group_library_ids: dict[str, str] = {}
+        self.output_directories: dict[str, Path] = {}
+        self.export_directories: dict[str, Path] = {}
+        self.export_entries: dict[str, str] = {}
         self.cancel_events: dict[str, threading.Event] = {}
         self.pause_events: dict[str, threading.Event] = {}
         self.lock = threading.RLock()
@@ -73,6 +141,8 @@ class QueueManager:
         self.service = TranscriptionService(PROCESSED_DIR)
         self.preprocessing_workers = 2
         self.prepared_audio: dict[str, Path] = {}
+        self.native_job: Job | None = None
+        self.native_result: tuple[str, str, list] | None = None
         for slot in range(MAX_PREPROCESSING_WORKERS):
             threading.Thread(
                 target=self._preprocessing_worker, args=(slot,), daemon=True,
@@ -80,12 +150,16 @@ class QueueManager:
             ).start()
         threading.Thread(target=self._transcription_worker, daemon=True, name="transcription-worker").start()
 
-    def add(self, jobs: list[Job], preprocessing_workers: int | None = None) -> None:
+    def add(self, jobs: list[Job], preprocessing_workers: int | None = None,
+            output_directory: Path | None = None) -> None:
         with self.changed:
             if preprocessing_workers is not None:
                 self.preprocessing_workers = max(1, min(MAX_PREPROCESSING_WORKERS, preprocessing_workers))
             if jobs:
-                self.group_order[jobs[0].group_id] = [job.id for job in jobs]
+                group_id = jobs[0].group_id
+                self.group_order[group_id] = [job.id for job in jobs]
+                if output_directory is not None:
+                    self.output_directories[group_id] = output_directory
             for job in jobs:
                 self.jobs[job.id] = job
                 self.cancel_events[job.id] = threading.Event()
@@ -121,6 +195,7 @@ class QueueManager:
                     Path(target.source_path).unlink(missing_ok=True)
                     self._remove_job(target, finish_group=False)
                 else:
+                    Path(target.source_path).unlink(missing_ok=True)
                     self._remove_job(target, finish_group=False)
             self.changed.notify_all()
             return True
@@ -168,6 +243,7 @@ class QueueManager:
             group_jobs.remove(job.id)
         if not group_jobs:
             self.group_order.pop(group_id, None)
+            self.output_directories.pop(group_id, None)
         elif finish_group:
             self._finish_group_if_ready(group_id)
 
@@ -190,6 +266,7 @@ class QueueManager:
             return {
                 "jobs": [asdict(self.jobs[job_id]) for job_id in self.order],
                 "merged_outputs": dict(self.group_outputs),
+                "merged_library_ids": dict(self.group_library_ids),
                 "preprocessing_workers": self.preprocessing_workers,
             }
 
@@ -293,6 +370,7 @@ class QueueManager:
             job = self.jobs.get(job_id)
             if job is None:
                 return
+        words = []
 
         def on_update(text: str, progress: float) -> None:
             with self.changed:
@@ -316,15 +394,19 @@ class QueueManager:
 
         try:
             try:
-                final_text = self.service.transcribe_prepared(
-                    audio, model=job.model, language=job.language, compute_device=job.compute_device,
-                    on_update=on_update, on_phase=on_phase,
-                    should_cancel=self.cancel_events[job_id].is_set,
-                    should_pause=self.pause_events[job_id].is_set,
-                    on_pause_state=on_pause_state,
-                )
+                if job.model == "Nemotron":
+                    final_text, words = self._transcribe_nemotron(job, audio)
+                else:
+                    final_text = self.service.transcribe_prepared(
+                        audio, model=job.model, language=job.language, compute_device=job.compute_device,
+                        on_update=on_update, on_phase=on_phase,
+                        should_cancel=self.cancel_events[job_id].is_set,
+                        should_pause=self.pause_events[job_id].is_set,
+                        on_pause_state=on_pause_state,
+                        on_words=words.extend if library else None,
+                    )
             except RuntimeError as exc:
-                if job.compute_device != "gpu" or not self.service.is_metal_gpu_error(exc):
+                if job.model == "Nemotron" or job.compute_device != "gpu" or not self.service.is_metal_gpu_error(exc):
                     raise
                 with self.changed:
                     job.compute_device = "cpu"
@@ -338,23 +420,57 @@ class QueueManager:
                     should_cancel=self.cancel_events[job_id].is_set,
                     should_pause=self.pause_events[job_id].is_set,
                     on_pause_state=on_pause_state,
+                    on_words=words.extend if library else None,
                 )
             if self.cancel_events[job_id].is_set():
                 raise TranscriptionCancelled()
+            cues = timed_cues(final_text, words)
             output_name = None
-            if not job.merge_requested:
+            if job.recording_id and library:
+                entry = library.entry(job.recording_id)
+                source = library.transcript(entry) or {"texts": [""], "title": entry["title"], "language": job.language}
+                if source.get("merged"):
+                    timings = library.cues(entry)
+                    timings += [[] for _ in range(len(source["texts"]) - len(timings))]
+                    source["texts"][job.recording_part] = final_text
+                    timings[job.recording_part] = cues
+                    languages = source.get("part_languages", ["auto"] * len(source["texts"]))
+                    languages[job.recording_part] = job.language
+                    source["part_languages"] = languages
+                    source["language"] = languages[0] if len(set(languages)) == 1 else "auto"
+                else:
+                    source.update(texts=[final_text], language=job.language)
+                    timings = [cues]
+                library.save_document(job.recording_id, source, created_at=entry["created_at"],
+                                      model=model_label(job.model), cues=timings)
+                refresh_finder(job.recording_id, desktop_settings.output_directory() if desktop_settings else None)
+            elif not job.merge_requested:
+                directory = self.output_directories.get(job.group_id, OUTPUT_DIR)
+                organized = library is not None and job.group_id in self.output_directories
                 output_name = self._unique_output_name(transcript_output_stem(
                     Path(job.source_name).stem,
                     job.language,
                     job.use_preprocessing,
                     job.preprocessing_mode,
-                ))
-                self._save_transcript(
-                    output_name, [final_text], title=Path(job.source_name).stem,
-                    language=job.language,
-                )
+                ), directory)
+                source = self._transcript_source([final_text], title=Path(job.source_name).stem, language=job.language)
+                if not organized:
+                    self._save_transcript(directory, output_name, source)
+                if library:
+                    if job.keep_media:
+                        self._archive_job_media(job, job.id, 0)
+                    library.save_document(job.id, source, created_at=job.created_at, model=model_label(job.model), cues=[cues])
+                    if organized:
+                        refresh_finder(job.id, directory)
             with self.changed:
+                if library and not job.merge_requested:
+                    job.library_id = job.recording_id or job.id
+                if output_name and job.group_id in self.output_directories:
+                    self.export_directories[output_name] = directory
+                    if job.library_id:
+                        self.export_entries[output_name] = job.library_id
                 job.transcript, job.progress, job.output_file, job.status = final_text, 100.0, output_name, "completed"
+                job.cues = cues
                 job.preprocessing_progress = 100.0
                 job.transcription_progress = 100.0
                 job.phase = "completed"
@@ -369,6 +485,9 @@ class QueueManager:
                     job.error = None
                 self.changed.notify_all()
         except Exception as exc:
+            if library and job.keep_media and not job.merge_requested:
+                with suppress(OSError):
+                    library.discard_unpublished_media(job.id)
             with self.changed:
                 job.error, job.status = str(exc), "failed"
                 job.phase = "failed"
@@ -376,10 +495,37 @@ class QueueManager:
         finally:
             if job.use_preprocessing and not job.keep_processed_audio:
                 audio.unlink(missing_ok=True)
-            Path(job.source_path).unlink(missing_ok=True)
+            if not (job.merge_requested and job.keep_media and job.status == "completed"):
+                Path(job.source_path).unlink(missing_ok=True)
             self._finish_group_if_ready(job.group_id)
             with self.changed:
                 self.changed.notify_all()
+
+    def _archive_job_media(self, job: Job, entry_id: str, part: int) -> None:
+        library.archive_media(entry_id, part, Path(job.source_path), job.source_name, job.media_kind, job.media_type)
+
+    def _transcribe_nemotron(self, job: Job, audio: Path) -> tuple[str, list]:
+        destination = UPLOAD_DIR / f"{job.id}.nemotron.wav"
+        cancelled = self.cancel_events[job.id].is_set
+        try:
+            self.service.prepare_nemotron_input(audio, destination, cancelled)
+            with self.changed:
+                self.native_job = job
+                self.changed.notify_all()
+                try:
+                    self.changed.wait_for(lambda: self.native_result is not None or cancelled())
+                    if cancelled():
+                        raise TranscriptionCancelled()
+                    result, text, words = self.native_result
+                    if result == "failed":
+                        raise RuntimeError(text)
+                    return text, words
+                finally:
+                    self.native_job = None
+                    self.native_result = None
+                    self.changed.notify_all()
+        finally:
+            destination.unlink(missing_ok=True)
 
     def _finish_group_if_ready(self, group_id: str) -> None:
         with self.changed:
@@ -388,9 +534,16 @@ class QueueManager:
             jobs = [self.jobs[job_id] for job_id in self.group_order.get(group_id, [])]
             if not jobs or not all(job.status in {"completed", "failed", "cancelled"} for job in jobs):
                 return
-            if not jobs[0].merge_requested or any(job.status != "completed" for job in jobs):
+            if not jobs[0].merge_requested:
+                return
+            if any(job.status != "completed" for job in jobs):
+                for job in jobs:
+                    if job.status == "completed":
+                        Path(job.source_path).unlink(missing_ok=True)
                 return
             first_job = jobs[0]
+            directory = self.output_directories.get(group_id, OUTPUT_DIR)
+            organized = library is not None and group_id in self.output_directories
             part_languages = [job.language.lower() for job in jobs]
             mixed = len(set(part_languages)) > 1
             filename = self._unique_output_name(transcript_output_stem(
@@ -398,14 +551,40 @@ class QueueManager:
                 "mixed" if mixed else part_languages[0],
                 first_job.use_preprocessing,
                 first_job.preprocessing_mode,
-            ), preserve_name=True)
-            self._save_transcript(
-                filename, [job.transcript for job in jobs], merged=True,
-                title=self._merged_output_stem(first_job.merge_name),
-                language="auto" if mixed else part_languages[0], part_languages=part_languages,
-            )
+            ), directory, preserve_name=True)
+            try:
+                source = self._transcript_source(
+                    [job.transcript for job in jobs], merged=True,
+                    title=self._merged_output_stem(first_job.merge_name),
+                    language="auto" if mixed else part_languages[0], part_languages=part_languages,
+                )
+                if not organized:
+                    self._save_transcript(directory, filename, source)
+                if library:
+                    for part, job in enumerate(jobs):
+                        if job.keep_media:
+                            self._archive_job_media(job, group_id, part)
+                    library.save_document(group_id, source, created_at=first_job.created_at,
+                                          model=model_label(first_job.model), cues=[job.cues for job in jobs])
+                    self.group_library_ids[group_id] = group_id
+                    if organized:
+                        self.export_entries[filename] = group_id
+            except OSError as exc:
+                if library:
+                    with suppress(OSError):
+                        library.discard_unpublished_media(group_id)
+                first_job.error, first_job.status, first_job.phase = str(exc), "failed", "failed"
+                self.changed.notify_all()
+                return
+            finally:
+                for job in jobs:
+                    Path(job.source_path).unlink(missing_ok=True)
+            if group_id in self.output_directories:
+                self.export_directories[filename] = directory
             self.group_outputs[group_id] = filename
             self.changed.notify_all()
+        if organized:
+            refresh_finder(group_id, directory)
 
     @staticmethod
     def _merged_output_stem(requested_name: str) -> str:
@@ -416,34 +595,105 @@ class QueueManager:
         return stem[:80].rstrip(" .") or "merged_lectures"
 
     @staticmethod
-    def _save_transcript(filename: str, texts: list[str], *, merged: bool = False,
-                         title: str = "Transcript", language: str = "auto",
-                         part_languages: list[str] | None = None) -> None:
+    def _transcript_source(texts: list[str], *, merged: bool = False, title: str = "Transcript",
+                           language: str = "auto", part_languages: list[str] | None = None) -> dict:
         source = {"texts": texts, "merged": merged, "title": title, "language": language}
         if part_languages is not None:
             source["part_languages"] = part_languages
-        # Keep structured parts on disk so later exports never need the audio or queue.
-        sources = OUTPUT_DIR / ".sources"
-        sources.mkdir(exist_ok=True)
-        (sources / f"{filename}.json").write_text(json.dumps(source, ensure_ascii=False), encoding="utf-8")
-        (OUTPUT_DIR / filename).write_text(render_transcript(**source), encoding="utf-8")
+        return source
 
-    def _unique_output_name(self, stem: str, *, preserve_name: bool = False) -> str:
+    @staticmethod
+    def _save_transcript(directory: Path, filename: str, source: dict) -> None:
+        # Keep structured parts on disk so later exports never need the audio or queue.
+        sources = directory / ".sources"
+        sources.mkdir(exist_ok=True)
+        source_file = sources / f"{filename}.json"
+        QueueManager._write_output(source_file, json.dumps(source, ensure_ascii=False))
+        try:
+            QueueManager._write_output(directory / filename, render_transcript(**source, part_heading=transcript_part_heading()))
+        except OSError:
+            source_file.unlink(missing_ok=True)
+            raise
+
+    _write_output = staticmethod(write_atomic)
+
+    def _unique_output_name(self, stem: str, directory: Path | None = None, *, preserve_name: bool = False) -> str:
+        directory = directory or OUTPUT_DIR
         safe = stem.strip("._") if preserve_name else secure_filename(stem).strip("._")
         safe = safe or "transcript"
         candidate, counter = f"{safe}.txt", 2
-        while (OUTPUT_DIR / candidate).exists():
+        while (candidate in self.export_directories or (directory / candidate).exists()
+               or (directory / ".sources" / f"{candidate}.json").exists()):
             candidate, counter = f"{safe}_{counter}.txt", counter + 1
         return candidate
 
 
 app = Flask(__name__)
 manager = QueueManager()
+whisper_downloads = WhisperDownloads()
+
+if DESKTOP_TOKEN:
+    app.config["TRUSTED_HOSTS"] = ["127.0.0.1"]
+
+
+@app.before_request
+def authorize_desktop_request():
+    if not DESKTOP_TOKEN:
+        return None
+    if request.method not in {"GET", "HEAD"} and request.headers.get("Origin") != request.host_url.rstrip("/"):
+        return jsonify({"error": "Invalid desktop request origin."}), 403
+    token = request.cookies.get("transcribo_session", "")
+    if request.endpoint in {"native_nemotron_job", "native_nemotron_update"}:
+        token = request.headers.get("X-Transcribo-Token", "")
+    elif request.endpoint == "index":
+        token = request.headers.get("X-Transcribo-Token") or token
+    if not secrets.compare_digest(token.encode(), DESKTOP_TOKEN.encode()):
+        return jsonify({"error": "Invalid desktop session."}), 403
+    return None
 
 
 @app.get("/")
 def index():
-    return render_template("index.html", language_options=LANGUAGE_OPTIONS, default_language=DEFAULT_LANGUAGE)
+    preferences = desktop_settings.snapshot() if desktop_settings else None
+    rendered = render_template(
+        "index.html", language_options=LANGUAGE_OPTIONS, preferences=preferences,
+        default_language=preferences["language"] if preferences else DEFAULT_LANGUAGE,
+        translations=INTERFACE_TRANSLATIONS,
+    )
+    if not DESKTOP_TOKEN:
+        return rendered
+    response = app.make_response(rendered)
+    response.set_cookie("transcribo_session", DESKTOP_TOKEN, httponly=True, samesite="Strict")
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    return response
+
+
+@app.route("/api/desktop/settings", methods=["GET", "PATCH"])
+def preferences():
+    if not desktop_settings:
+        return jsonify({"error": "Desktop settings are unavailable."}), 404
+    if request.method == "GET":
+        return jsonify(desktop_settings.snapshot())
+    try:
+        return jsonify(desktop_settings.update(request.get_json(silent=True)))
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+    except OSError:
+        return jsonify({"error": "Transcribo could not save your settings."}), 500
+
+
+@app.route("/api/desktop/models", methods=["GET", "POST"])
+def desktop_models():
+    if not desktop_settings:
+        return "", 404
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        model = payload.get("model") if isinstance(payload, dict) else None
+        if not isinstance(model, str) or model not in WHISPER_REPOS:
+            return jsonify({"error": "Select a supported transcription model."}), 400
+        whisper_downloads.start(model)
+    return jsonify(whisper_downloads.snapshot())
 
 
 @app.post("/api/jobs")
@@ -451,10 +701,17 @@ def create_jobs():
     files = request.files.getlist("files")
     if not files:
         return jsonify({"error": "Select at least one audio file."}), 400
-    model, language = request.form.get("model", "Large"), request.form.get("language", DEFAULT_LANGUAGE)
+    output_directory = None
+    default_language = DEFAULT_LANGUAGE
+    if desktop_settings:
+        settings = desktop_settings.snapshot()
+        if not settings["folder_available"]:
+            return jsonify({"error": "Choose a writable transcripts folder in Settings."}), 409
+        output_directory = Path(settings["output_folder"])
+        default_language = settings["language"]
+    model, language = request.form.get("model", "Large"), request.form.get("language", default_language)
     file_languages = [code.lower() for code in request.form.getlist("file_languages")]
     mode = request.form.get("preprocessing_mode", "light")
-    preprocessing_sample_rate = request.form.get("preprocessing_sample_rate", "source")
     use_preprocessing = request.form.get("use_preprocessing", "false") == "true"
     preprocessing_workers = None
     if use_preprocessing:
@@ -463,12 +720,13 @@ def create_jobs():
         except ValueError:
             return jsonify({"error": "Invalid preprocessing worker count."}), 400
     keep_processed = request.form.get("keep_processed_audio", "false") == "true"
+    keep_media = bool(library and request.form.get("keep_media") == "true")
     merge_requested = request.form.get("merge_requested", "false") == "true"
     merge_name = request.form.get("merge_name", "merged_lectures")
     compute_device = request.form.get("compute_device", "gpu").lower()
-    if (model not in {"Turbo", "Large"} or mode not in {"light", "balanced", "aggressive"}
+    models = {"Turbo", "Large", "Nemotron"} if DESKTOP_TOKEN else {"Turbo", "Large"}
+    if (model not in models or mode not in {"light", "balanced", "aggressive"}
             or compute_device not in {"gpu", "cpu"}
-            or preprocessing_sample_rate not in {"source", "32000", "16000"}
             or (preprocessing_workers is not None and preprocessing_workers not in range(1, 5))):
         return jsonify({"error": "Invalid configuration."}), 400
     if not re.fullmatch(r"[a-zA-Z-]{2,12}|auto", language):
@@ -482,15 +740,72 @@ def create_jobs():
         return jsonify({"error": f"Unsupported format: {invalid[0]}"}), 400
     group_id, jobs = uuid.uuid4().hex, []
     languages = file_languages or [language] * len(files)
-    for upload, file_language in zip(files, languages, strict=True):
-        original = upload.filename or "audio"
-        extension = Path(original).suffix.lower()
-        job_id = uuid.uuid4().hex
-        stored_path = UPLOAD_DIR / f"{job_id}{extension}"
-        upload.save(stored_path)
-        jobs.append(Job(job_id, group_id, original, str(stored_path), model, file_language, use_preprocessing, mode, keep_processed, merge_requested, merge_name, compute_device, preprocessing_sample_rate))
-    manager.add(jobs, preprocessing_workers)
+    if model == "Nemotron" and any(code not in LANGUAGE_OPTIONS for code in languages):
+        return jsonify({"error": "Unsupported file language."}), 400
+    stored = []
+    try:
+        for upload, file_language in zip(files, languages, strict=True):
+            original = upload.filename or "audio"
+            extension = Path(original).suffix.lower()
+            job_id = uuid.uuid4().hex
+            stored_path = UPLOAD_DIR / f"{job_id}{extension}"
+            stored.append(stored_path)
+            upload.save(stored_path)
+            kind, media_type = describe_media(stored_path, original)
+            jobs.append(Job(job_id, group_id, original, str(stored_path), model, file_language,
+                            use_preprocessing, mode, keep_processed, merge_requested, merge_name,
+                            "coreml" if model == "Nemotron" else compute_device,
+                            keep_media=keep_media, media_kind=kind, media_type=media_type))
+    except (OSError, ValueError) as error:
+        for path in stored:
+            path.unlink(missing_ok=True)
+        if isinstance(error, ValueError):
+            return jsonify({"error": str(error)}), 400
+        return jsonify({"error": "Could not save the selected media."}), 500
+    manager.add(jobs, preprocessing_workers, output_directory)
     return jsonify({"group_id": group_id, "jobs": [asdict(job) for job in jobs]}), 201
+
+
+@app.get("/api/native/nemotron")
+def native_nemotron_job():
+    if not DESKTOP_TOKEN:
+        return "", 404
+    with manager.changed:
+        def pending():
+            return (manager.native_job is not None and manager.native_result is None
+                    and not manager.cancel_events[manager.native_job.id].is_set())
+
+        if not manager.changed.wait_for(pending, timeout=20):
+            return "", 204
+        job = manager.native_job
+        return jsonify({"id": job.id, "language": job.language})
+
+
+@app.post("/api/native/nemotron/<job_id>")
+def native_nemotron_update(job_id: str):
+    if not DESKTOP_TOKEN:
+        return "", 404
+    payload = request.get_json(silent=True)
+    status = payload.get("status") if isinstance(payload, dict) else None
+    text = payload.get("text", "") if isinstance(payload, dict) else ""
+    percent = payload.get("percent", 0) if isinstance(payload, dict) else 0
+    words = payload.get("words", []) if isinstance(payload, dict) else []
+    if (status not in ("running", "completed", "failed") or not isinstance(text, str)
+            or type(percent) is not int or not isinstance(words, list)):
+        return "", 400
+    with manager.changed:
+        job = manager.native_job
+        if not job or job.id != job_id or manager.cancel_events[job_id].is_set() or manager.native_result is not None:
+            return jsonify({"action": "cancel"})
+        if status != "running":
+            manager.native_result = status, text, words
+        else:
+            paused = manager.pause_events[job_id].is_set()
+            job.status = "paused" if paused else "transcribing"
+            job.progress = job.transcription_progress = max(job.transcription_progress, min(99, percent))
+            job.transcript = text
+        manager.changed.notify_all()
+        return jsonify({"action": "pause" if status == "running" and paused else "continue"})
 
 
 @app.delete("/api/jobs/<job_id>")
@@ -553,18 +868,239 @@ def events():
     return Response(stream(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
+@app.get("/api/library")
+def library_index():
+    if not library:
+        return jsonify({"error": "History is available in the macOS app."}), 404
+    return jsonify({"entries": library.entries()})
+
+
+@app.route("/api/library/<entry_id>", methods=["GET", "PATCH"])
+def library_entry(entry_id: str):
+    entry = library.entry(entry_id) if library else None
+    if not entry:
+        return jsonify({"error": "Lecture not found."}), 404
+    if request.method == "PATCH":
+        payload = request.get_json(silent=True)
+        try:
+            entry = library.rename(entry_id, payload.get("title") if isinstance(payload, dict) else None)
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 400
+        if entry["finder_available"]:
+            refresh_finder(entry_id, None)
+    source = library.transcript(entry)
+    if source:
+        entry["transcript"] = render_transcript(**source, part_heading=transcript_part_heading())
+        entry["merged"] = source.get("merged", False)
+        cues = library.cues(entry)
+        entry["parts"] = [
+            {"text": text.strip(), "cues": cues[index] if index < len(cues) else [],
+             "language": (source.get("part_languages") or [source["language"]] * len(source["texts"]))[index]}
+            for index, text in enumerate(source["texts"])
+        ]
+    return jsonify(entry)
+
+
+@app.get("/api/library/<entry_id>/audio")
+def library_audio(entry_id: str):
+    return library_media(entry_id, 0)
+
+
+@app.route("/api/library/<entry_id>/finder", methods=["GET", "POST"])
+def library_finder(entry_id: str):
+    entry = library.entry(entry_id) if library else None
+    if not entry:
+        return jsonify({"error": "Lecture not found."}), 404
+    if request.method == "GET":
+        path = library.finder_directory(entry_id)
+        if path is None:
+            return jsonify({"error": "The folder is unavailable. Organize this lecture again."}), 404
+    else:
+        parent = desktop_settings.output_directory() if desktop_settings else None
+        try:
+            path = library.publish_to_finder(entry_id, parent, part_heading=transcript_part_heading())
+        except OSError:
+            return jsonify({"error": "Could not save this lecture in Finder."}), 500
+        if path is None:
+            if parent is None:
+                return jsonify({"error": "Choose a writable transcripts folder in Settings."}), 409
+            return jsonify({"error": "This lecture has no files to organize."}), 409
+    return jsonify({"path": str(path)})
+
+
+@app.route("/api/library/<entry_id>/media/<int:part>", methods=["GET", "POST"])
+def library_media(entry_id: str, part: int):
+    entry = library.entry(entry_id) if library else None
+    if not entry:
+        return jsonify({"error": "Recording not found."}), 404
+    with manager.changed:
+        item = next((item for item in library.media(entry_id) if item["part"] == part), None)
+        if request.method == "POST":
+            document = library.transcript(entry)
+            if item or not document or part >= len(document["texts"]):
+                return jsonify({"error": "This media cannot be linked to the transcript."}), 409
+            upload = request.files.get("file")
+            suffix = Path(upload.filename or "").suffix.lower() if upload else ""
+            if suffix not in ALLOWED_EXTENSIONS:
+                return jsonify({"error": "Select an audio or video file."}), 400
+            temporary = UPLOAD_DIR / (uuid.uuid4().hex + suffix)
+            try:
+                upload.save(temporary)
+                kind, media_type = describe_media(temporary, upload.filename)
+                library.archive_media(entry_id, part, temporary, upload.filename, kind, media_type)
+                if entry["finder_available"]:
+                    refresh_finder(entry_id, None)
+            except ValueError as error:
+                return jsonify({"error": str(error)}), 400
+            except OSError:
+                return jsonify({"error": "Could not save the selected media."}), 500
+            finally:
+                temporary.unlink(missing_ok=True)
+            return jsonify({"ok": True}), 201
+    if not item:
+        return jsonify({"error": "Recording not found."}), 404
+    path = library.directory / entry_id / item["file"]
+    stem = library.download_stem(entry["title"] if not part else Path(item["name"]).stem)
+    return send_file(
+        path, mimetype=item["type"], conditional=True,
+        as_attachment=request.args.get("download") == "1",
+        download_name=f"{stem}{path.suffix}",
+    )
+
+
+@app.get("/api/jobs/<job_id>/media")
+def queued_media(job_id: str):
+    if not library:
+        return "", 404
+    with manager.changed:
+        job = manager.jobs.get(job_id)
+        if not job:
+            return "", 404
+        if job.recording_id:
+            return library_media(job.recording_id, job.recording_part)
+        path = Path(job.source_path)
+        if path.is_file():
+            return send_file(path, mimetype=job.media_type, conditional=True)
+        if job.library_id:
+            return library_media(job.library_id, 0)
+        group_id = manager.group_library_ids.get(job.group_id)
+        if group_id:
+            return library_media(group_id, manager.group_order[job.group_id].index(job_id))
+    return "", 404
+
+
+@app.get("/api/library/<entry_id>/transcript")
+def library_export(entry_id: str):
+    output_format = request.args.get("format", "txt")
+    if output_format not in OUTPUT_MIME_TYPES:
+        return jsonify({"error": "Unsupported download format."}), 400
+    entry = library.entry(entry_id) if library else None
+    source = library.transcript(entry) if entry else None
+    if not source:
+        return jsonify({"error": "Transcript not found."}), 404
+    content = render_transcript(**source, output_format=output_format, part_heading=transcript_part_heading())
+    return send_file(
+        BytesIO(content.encode("utf-8")), as_attachment=True,
+        download_name=f"{library.download_stem(entry['title'])}.{output_format}",
+        mimetype=OUTPUT_MIME_TYPES[output_format],
+    )
+
+
+@app.post("/api/library/<entry_id>/transcribe")
+def transcribe_recording(entry_id: str):
+    entry = library.entry(entry_id) if library else None
+    if not entry or not entry["has_audio"]:
+        return jsonify({"error": "Recording not found."}), 404
+    payload = request.get_json(silent=True) if request.is_json else {}
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid configuration."}), 400
+    model = payload.get("model", "Large")
+    if model not in ("Large", "Turbo", "Nemotron"):
+        return jsonify({"error": "Select a supported transcription model."}), 400
+    part = payload.get("part", 0)
+    language = payload.get("language", entry["language"])
+    mode = payload.get("preprocessing_mode", "light")
+    device = payload.get("compute_device", "gpu")
+    if (type(part) is not int or part < 0 or not isinstance(language, str) or language not in LANGUAGE_OPTIONS
+            or mode not in ("light", "balanced", "aggressive") or device not in ("gpu", "cpu")):
+        return jsonify({"error": "Invalid configuration."}), 400
+    with manager.changed:
+        for job in manager.jobs.values():
+            if job.recording_id == entry_id and job.status not in {"completed", "failed", "cancelled"}:
+                return jsonify({"job": asdict(job)}), 200
+        media = next((item for item in library.media(entry_id) if item["part"] == part), None)
+        document = library.transcript(entry)
+        if not media or (document and part >= len(document["texts"])):
+            return jsonify({"error": "Recording not found."}), 404
+        job_id = uuid.uuid4().hex
+        source = library.directory / entry_id / media["file"]
+        temporary = UPLOAD_DIR / f"{job_id}{source.suffix}"
+        try:
+            try:
+                os.link(source, temporary)
+            except OSError:
+                shutil.copyfile(source, temporary)
+        except OSError:
+            temporary.unlink(missing_ok=True)
+            return jsonify({"error": "Could not open the saved recording for transcription."}), 500
+        job = Job(
+            id=job_id, group_id=job_id, source_name=f"{entry['title']}{source.suffix}", source_path=str(temporary),
+            model=model, language=language, use_preprocessing=payload.get("use_preprocessing") is True,
+            preprocessing_mode=mode, keep_processed_audio=payload.get("keep_processed_audio") is True,
+            merge_requested=False, merge_name="", compute_device="coreml" if model == "Nemotron" else device,
+            recording_id=entry_id, recording_part=part, media_kind=media["kind"], media_type=media["type"],
+        )
+        manager.add([job])
+        return jsonify({"job": asdict(job)}), 201
+
+
+@app.post("/api/library/<entry_id>/nemotron-transcript")
+def save_nemotron_transcript(entry_id: str):
+    entry = library.entry(entry_id) if library else None
+    if not entry or not entry["has_audio"]:
+        return jsonify({"error": "Recording not found."}), 404
+    payload = request.get_json(silent=True)
+    text = payload.get("text") if isinstance(payload, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        return jsonify({"error": "Nemotron could not find speech in this recording."}), 400
+    with manager.changed:
+        if any(job.recording_id == entry_id and job.status not in {"completed", "failed", "cancelled"}
+               for job in manager.jobs.values()):
+            return jsonify({"error": "This recording is already being transcribed."}), 409
+        try:
+            library.save_document(entry_id, {"texts": [text], "title": entry["title"], "language": entry["language"]},
+                                  created_at=entry["created_at"], model="Nemotron")
+            refresh_finder(entry_id, desktop_settings.output_directory() if desktop_settings else None)
+        except OSError:
+            return jsonify({"error": "Could not save the transcript."}), 500
+    return jsonify({"ok": True})
+
+
 @app.get("/download/<path:filename>")
 def download(filename: str):
+    directory = OUTPUT_DIR
+    if desktop_settings:
+        with manager.lock:
+            directory = manager.export_directories.get(filename)
+            entry_id = manager.export_entries.get(filename)
+        if entry_id:
+            return library_export(entry_id)
+        directory = directory or desktop_settings.output_directory()
+        if directory is None:
+            return jsonify({"error": "Transcript not found."}), 404
+        previous = desktop_settings.legacy_output_directory
+        if previous and Path(filename).name == filename and not (directory / filename).is_file() and (previous / filename).is_file():
+            directory = previous
     output_format = request.args.get("format")
     if output_format is not None:
         if output_format not in OUTPUT_MIME_TYPES:
             return jsonify({"error": "Unsupported download format."}), 400
         if Path(filename).name != filename or "\\" in filename:
             return jsonify({"error": "Transcript not found."}), 404
-        source_path = OUTPUT_DIR / ".sources" / f"{filename}.json"
+        source_path = directory / ".sources" / f"{filename}.json"
         if source_path.is_file():
             source = json.loads(source_path.read_text(encoding="utf-8"))
-            content = render_transcript(**source, output_format=output_format)
+            content = render_transcript(**source, output_format=output_format, part_heading=transcript_part_heading())
             return send_file(
                 BytesIO(content.encode("utf-8")), as_attachment=True,
                 download_name=f"{Path(filename).stem}.{output_format}",
@@ -574,7 +1110,7 @@ def download(filename: str):
         if output_format != "txt" or Path(filename).suffix.lower() != ".txt":
             return jsonify({"error": "The export source for this transcript is unavailable."}), 404
     mimetype = OUTPUT_MIME_TYPES.get(Path(filename).suffix.lower().lstrip("."))
-    return send_from_directory(OUTPUT_DIR, filename, as_attachment=True, mimetype=mimetype)
+    return send_from_directory(directory, filename, as_attachment=True, mimetype=mimetype)
 
 
 @app.get("/health")

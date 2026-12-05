@@ -1,0 +1,90 @@
+import json
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from threading import RLock
+from finder_archive import archive_root
+
+
+class DesktopSettings:
+    def __init__(self, path: Path, languages: set[str]) -> None:
+        self.path = path
+        self.languages = languages
+        self.lock = RLock()
+        self.values = {
+            "language": "auto", "interface_language": "en", "theme": "system",
+            "output_folder": None, "setup_complete": False,
+        }
+        try:
+            self.values.update(self._validate(json.loads(path.read_text(encoding="utf-8"))))
+        except (OSError, ValueError):
+            pass
+        self.legacy_output_directory = None
+        if self.values["output_folder"]:
+            previous = Path(self.values["output_folder"])
+            root = archive_root(previous)
+            if root != previous and previous.is_dir() and os.access(previous, os.W_OK | os.X_OK):
+                self.legacy_output_directory = previous
+                try:
+                    root.mkdir(exist_ok=True)
+                except OSError:
+                    pass
+
+    def _validate(self, changes: dict) -> dict:
+        if not isinstance(changes, dict) or changes.keys() - self.values.keys():
+            raise ValueError("Invalid settings.")
+        if "language" in changes:
+            language = changes["language"]
+            if not isinstance(language, str) or language not in self.languages:
+                raise ValueError("Unsupported transcription language.")
+        if "theme" in changes and changes["theme"] not in ("system", "light", "dark"):
+            raise ValueError("Unsupported appearance.")
+        if "interface_language" in changes and changes["interface_language"] not in ("en", "it"):
+            raise ValueError("Unsupported interface language.")
+        if "setup_complete" in changes and not isinstance(changes["setup_complete"], bool):
+            raise ValueError("Invalid settings.")
+        if "output_folder" in changes:
+            folder = changes["output_folder"]
+            if folder is not None and (not isinstance(folder, str) or not Path(folder).is_absolute() or "\0" in folder):
+                raise ValueError("Choose a valid folder.")
+        return changes
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            values = self.values.copy()
+            if values["output_folder"]:
+                values["output_folder"] = str(archive_root(Path(values["output_folder"])))
+            return {**values, "folder_available": self.output_directory() is not None}
+
+    def output_directory(self) -> Path | None:
+        with self.lock:
+            value = self.values["output_folder"]
+            path = archive_root(Path(value)) if value else None
+            return path if path and path.is_dir() and os.access(path, os.W_OK | os.X_OK) else None
+
+    def update(self, changes: dict) -> dict:
+        with self.lock:
+            self._validate(changes)
+            if changes.get("output_folder") is not None:
+                folder = Path(changes["output_folder"]).resolve()
+                try:
+                    if not folder.is_dir():
+                        raise OSError("Selected folder does not exist")
+                    folder = archive_root(folder)
+                    folder.mkdir(exist_ok=True)
+                    with NamedTemporaryFile(prefix=".transcribo-", dir=folder):
+                        pass
+                except OSError as exc:
+                    raise ValueError("Transcribo cannot write to that folder. Choose another folder.") from exc
+                changes = {**changes, "output_folder": str(folder)}
+            updated = self.values | changes
+            with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as handle:
+                pending = Path(handle.name)
+                try:
+                    json.dump(updated, handle)
+                    handle.close()
+                    pending.replace(self.path)
+                finally:
+                    pending.unlink(missing_ok=True)
+            self.values = updated
+            return self.snapshot()

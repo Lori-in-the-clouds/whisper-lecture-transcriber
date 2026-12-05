@@ -1,0 +1,163 @@
+import argparse
+import base64
+import http.cookiejar
+import json
+import os
+import plistlib
+import secrets
+import selectors
+import subprocess
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import wave
+from pathlib import Path
+
+
+def check_backend(base: str, token: str, folder: Path, audio: Path | None) -> None:
+    client = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
+    )
+
+    def request(path, *, method="GET", headers=None, body=None):
+        headers = {"Origin": base, **(headers or {})}
+        with client.open(urllib.request.Request(base + path, data=body, headers=headers, method=method), timeout=10) as response:
+            return response.read()
+
+    try:
+        request("/api/state")
+    except urllib.error.HTTPError as error:
+        assert error.code == 403
+    else:
+        raise AssertionError("The desktop backend accepted an unauthenticated request.")
+
+    page = request("/", headers={"X-Transcribo-Token": token})
+    assert b"<title>Transcribo</title>" in page and b'id="startRecording"' in page
+    assert b'id="lectureHistoryDialog"' in page
+    assert b'id="guideDialog"' in page and b'id="welcomeDialog"' in page and b'id="modelManager"' in page
+    assert b'id="recordingLanguage"' in page and b'id="preprocessSampleRate"' not in page
+    assert b'id="lectureProgressBar"' in page and b'id="queuePlayback"' in page
+    assert b'id="lectureDownloadMenu"' in page and b"Follow playback" not in page
+    for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js", "/static/i18n.js", "/static/models.js", "/static/media.js"):
+        assert request(path)
+    assert json.loads(request("/api/library")) == {"entries": []}
+    assert json.loads(request("/health"))["native_mlx"]
+    initial = json.loads(request("/api/desktop/settings"))
+    assert initial["theme"] == "system" and not initial["folder_available"] and not initial["setup_complete"]
+    assert set(json.loads(request("/api/desktop/models"))) == {"Large", "Turbo"}
+    changes = {"output_folder": str(folder), "theme": "dark", "language": "en", "interface_language": "it", "setup_complete": True}
+    saved = json.loads(request("/api/desktop/settings", method="PATCH",
+                               headers={"Content-Type": "application/json"}, body=json.dumps(changes).encode()))
+    archive = folder.resolve() / "Transcribo"
+    assert saved == {**changes, "output_folder": str(archive), "folder_available": True}
+    assert json.loads(request("/api/desktop/settings")) == saved
+    page = request("/")
+    assert b'<html lang="it">' in page and b'>Come usare Transcribo<' in page
+    if audio is None:
+        return
+
+    boundary = secrets.token_hex()
+    for preprocessing in ("false", "true"):
+        parts = [
+            f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode()
+            for name, value in (("model", "Turbo"), ("use_preprocessing", preprocessing),
+                                ("preprocessing_mode", "aggressive"), ("keep_media", "true"))
+        ]
+        parts.extend([
+            f'--{boundary}\r\nContent-Disposition: form-data; name="files"; filename="smoke.wav"\r\n'
+            'Content-Type: audio/wav\r\n\r\n'.encode(),
+            audio.read_bytes(), f"\r\n--{boundary}--\r\n".encode(),
+        ])
+        created = json.loads(request("/api/jobs", method="POST",
+                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+                                     body=b"".join(parts)))
+        job_id = created["jobs"][0]["id"]
+        end = time.monotonic() + 180
+        while time.monotonic() < end:
+            state = json.loads(request("/api/state"))
+            job = next(item for item in state["jobs"] if item["id"] == job_id)
+            if job["status"] in {"completed", "failed"}:
+                break
+            time.sleep(0.5)
+        assert job["status"] == "completed", job.get("error") or job
+        finder = Path(json.loads(request(f"/api/library/{job_id}/finder"))["path"])
+        assert finder.parent == archive and (finder / "smoke.wav").is_file()
+        transcript = (finder / "smoke.txt").read_text(encoding="utf-8")
+        assert "test" in transcript.lower() and "audio" in transcript.lower(), transcript
+        for extension in ("txt", "md", "html"):
+            assert b"audio" in request(f'/download/{job["output_file"]}?format={extension}').lower()
+        print(f'{job["output_file"]} ({job["compute_device"]}): {transcript.strip()}')
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("app", type=Path)
+    parser.add_argument("--audio", type=Path, help="Local WAV saying the words 'test' and 'audio'")
+    args = parser.parse_args()
+    contents = args.app.resolve() / "Contents"
+    helpers = contents / "Helpers"
+    with (contents / "Info.plist").open("rb") as info:
+        bundle = plistlib.load(info)
+    icon_name = bundle["CFBundleIconFile"]
+    assert bundle["CFBundleVersion"] == bundle["CFBundleShortVersionString"]
+    assert bundle["SUFeedURL"].startswith("https://") and bundle["SUFeedURL"].endswith("/appcast.xml")
+    assert len(base64.b64decode(bundle["SUPublicEDKey"], validate=True)) == 32
+    assert bundle["SUEnableAutomaticChecks"] and not bundle["SUAllowsAutomaticUpdates"]
+    assert bundle["SUVerifyUpdateBeforeExtraction"] and bundle["SURequireSignedFeed"]
+    assert (contents / "Frameworks" / "Sparkle.framework" / "Sparkle").is_file()
+    with (contents / "Resources" / icon_name).open("rb") as icon:
+        assert icon.read(4) == b"icns"
+    catalog = json.loads((contents / "Resources" / "i18n.it.json").read_text(encoding="utf-8"))
+    assert catalog["Quit Transcribo"] == "Esci da Transcribo"
+
+    with tempfile.TemporaryDirectory(prefix="transcribo-smoke-") as directory:
+        root = Path(directory).resolve()
+        folder = root / "Saved Transcripts"
+        folder.mkdir()
+        sample = root / "probe.wav"
+        with wave.open(str(sample), "wb") as file:
+            file.setparams((1, 2, 16000, 0, "NONE", "not compressed"))
+            file.writeframes(bytes(32000))
+        subprocess.run([helpers / "ffprobe", "-v", "error", str(sample)], check=True)
+        subprocess.run([helpers / "ffmpeg", "-v", "error", "-i", str(sample),
+                        "-c:a", "flac", root / "probe.flac"], check=True)
+        token = secrets.token_hex()
+        env = {
+            **os.environ,
+            "PATH": f"{helpers}:/usr/bin:/bin:/usr/sbin:/sbin",
+            "TRANSCRIBER_DESKTOP_TOKEN": token,
+            "TRANSCRIBER_DATA_DIR": str(root / "support"),
+            "TRANSCRIPTION_ENGINE": "mlx",
+            "HF_HUB_OFFLINE": "1",
+        }
+        with (root / "backend.log").open("w+") as log, subprocess.Popen(
+            [contents / "MacOS" / "transcribo-backend"], cwd=root, env=env,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
+        ) as service:
+            try:
+                with selectors.DefaultSelector() as selector:
+                    selector.register(service.stdout, selectors.EVENT_READ)
+                    if not selector.select(timeout=45):
+                        raise TimeoutError("The packaged backend did not start.")
+                    announcement = service.stdout.readline().decode().strip()
+                assert announcement.startswith("TRANSCRIBO_PORT="), announcement
+                check_backend("http://127.0.0.1:" + announcement.split("=")[1], token, folder, args.audio)
+            except Exception:
+                log.seek(0)
+                print(log.read())
+                raise
+            finally:
+                service.stdin.close()
+                try:
+                    service.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    service.kill()
+                    service.wait()
+        assert json.loads((root / "support" / "settings.json").read_text())["output_folder"] == str(folder.resolve() / "Transcribo")
+    print("Packaged FFmpeg, web UI, authentication, preferences, and recording history passed.")
+
+
+if __name__ == "__main__":
+    main()

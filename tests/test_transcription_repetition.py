@@ -3,10 +3,33 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+import numpy as np
+
+from transcript_timing import timed_cues
 from transcription_service import TranscriptionCancelled, TranscriptionService, legacy
 
 
 class RepetitionTests(unittest.TestCase):
+    def test_whisper_times_are_serializable_and_skip_untranscribed_intervals(self):
+        gap = "[UNTRANSCRIBED AUDIO 3.00–10.00 s: persistent repetition after all recovery attempts]"
+        text = f"Prima frase. {gap} Dopo il silenzio."
+        result = {
+            "text": text,
+            "segments": [{"words": [
+                {"word": word, "start": np.float64(start), "end": np.float32(end)}
+                for word, start, end in [
+                    ("Prima", 1, 1.5), ("frase.", 1.5, 2), ("Dopo", 10, 10.5),
+                    ("il", 10.5, 10.6), ("silenzio.", 10.6, 11),
+                ]
+            ]}],
+        }
+        with patch.object(legacy.mlx_whisper, "transcribe", return_value=result) as decode:
+            transcript, words = legacy.decode_mlx("lecture.wav", model="Large", language="it", with_timing=True)
+        self.assertTrue(decode.call_args.kwargs["word_timestamps"])
+        cues = timed_cues(transcript, words)
+        self.assertEqual([(cue["start"], cue["end"]) for cue in cues], [(1.0, 2.0), (10.0, 11.0)])
+        self.assertEqual([transcript[cue["from"]:cue["to"]] for cue in cues], ["Prima frase.", "Dopo il silenzio."])
+
     def test_screenshot_loop_is_detected_with_punctuation_variations(self):
         self.assertTrue(legacy.has_repetition_loop(
             "Intro. " + "you can, " * 15 + "you can you can, " * 8

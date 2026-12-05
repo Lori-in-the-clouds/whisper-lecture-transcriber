@@ -8,3 +8,6 @@ noise.
 
 The model is bundled locally so preprocessing does not require a network
 connection.
+
+The [upstream repository](https://github.com/GregorR/rnnoise-models) describes
+its model files as outside the scope of copyright.

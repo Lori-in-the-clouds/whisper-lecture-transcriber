@@ -1,77 +1,388 @@
+{% set interface_language = preferences.interface_language | default('en') if preferences else 'en' -%}
+{% set interface_translations = translations | default({}) -%}
+{% macro tr(key) -%}
+  {{ interface_translations.get(key, key) if interface_language == 'it' else key }}
+{%- endmacro -%}
+{% macro playback(id, audio_id) %}
+  <div class="media-playback is-hidden" id="{{ id }}">
+    <label class="media-parts is-hidden"><span data-i18n="Transcript part">{{ tr("Transcript part") }}</span><select></select></label>
+    <video class="is-hidden" controls playsinline preload="metadata" aria-label="{{ tr("Lesson video") }}" data-i18n-aria-label="Lesson video"></video>
+    <audio class="is-hidden" id="{{ audio_id }}" controls preload="metadata" aria-label="{{ tr("Lecture recording") }}" data-i18n-aria-label="Lecture recording"></audio>
+    <p class="media-error is-hidden" role="status" data-i18n="This media cannot be played here.">{{ tr("This media cannot be played here.") }}</p>
+  </div>
+{% endmacro %}
+{% macro guide_card(icon, title, steps) -%}
+  <section class="guide-card">
+    <h3><span aria-hidden="true">{{ icon }}</span><span data-i18n="{{ title }}">{{ tr(title) }}</span></h3>
+    {% if caller is defined %}{{ caller() }}{% endif %}
+    <ul>
+      {% for step in steps %}<li data-i18n="{{ step }}">{{ tr(step) }}</li>{% endfor %}
+    </ul>
+  </section>
+{%- endmacro -%}
 <!doctype html>
-<html lang="en">
+<html lang="{{ interface_language }}">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Transcribo</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='polish.css') }}">
+  {% if preferences %}<link rel="stylesheet" href="{{ url_for('static', filename='desktop.css') }}">{% endif %}
 </head>
 <body>
   <main class="app-shell">
     <header class="topbar">
       <a class="brand" href="/" aria-label="Transcribo"><span class="wave-mark"><i></i><i></i><i></i><i></i><i></i></span><strong>Transcribo</strong></a>
-      <button class="drawer-toggle" id="drawerToggle" aria-label="Toggle controls" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.25" y="4.25" width="17.5" height="15.5" rx="3.25"></rect><path d="M15.25 4.75v14.5"></path><path class="drawer-chevron" d="m11.25 9-3 3 3 3"></path></svg></button>
+      <div class="topbar-actions">
+        {% if preferences %}
+        <button class="record-button" type="button" id="startRecording"><span class="record-dot" aria-hidden="true"></span><span id="recordButtonLabel" data-i18n="Record">{{ tr("Record") }}</span></button>
+        <button class="drawer-toggle" type="button" id="showLectureHistory" aria-label="{{ tr("Open history") }}" data-i18n-aria-label="Open history" title="{{ tr("History") }}" data-i18n-title="History" aria-haspopup="dialog" aria-controls="lectureHistoryDialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11a9 9 0 1 1 2.4 7.1M3 5.5V11h5.5M12 7.5V12l3 2"/></svg>
+        </button>
+        <button class="drawer-toggle" type="button" id="showGuide" aria-label="{{ tr("Open guide") }}" data-i18n-aria-label="Open guide" title="{{ tr("Guide") }}" data-i18n-title="Guide" aria-haspopup="dialog" aria-controls="guideDialog">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.2a2.5 2.5 0 0 1 4.9.4c0 1.65-2.4 2.05-2.4 3.8M12 16.7h.01"/></svg>
+        </button>
+        {% endif %}
+        {% if preferences %}<button type="button" class="drawer-toggle" id="settingsButton" aria-label="{{ tr("Settings") }}" data-i18n-aria-label="Settings" title="{{ tr("Settings") }}" data-i18n-title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"></circle><path d="M9.8 3.5h4.4l.6 2.8 2 .9 2.5-1.3 2.2 3.8-2 2 .2 2.2 1.8 2.1-2.2 3.8-2.6-.9-1.8 1.2-.5 2.4H9.8l-.5-2.4-1.8-1.2-2.6.9-2.2-3.8 1.8-2.1.2-2.2-2-2 2.2-3.8 2.5 1.3 2-.9z" transform="translate(0 -.8)"></path></svg></button>{% endif %}
+        <button class="drawer-toggle" id="drawerToggle" aria-label="{{ tr("Toggle controls") }}" data-i18n-aria-label="Toggle controls" aria-expanded="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.25" y="4.25" width="17.5" height="15.5" rx="3.25"></rect><path d="M15.25 4.75v14.5"></path><path class="drawer-chevron" d="m11.25 9-3 3 3 3"></path></svg></button>
+      </div>
     </header>
 
     <div class="workspace">
-      <section class="transcript-panel">
+      <section class="transcript-panel" id="queuePreview">
         <div class="transcript-toolbar">
-          <div><span class="section-label">LIVE TRANSCRIPT</span><h1 id="previewTitle">No audio selected</h1></div>
-          <div class="transcript-actions"><button id="stopCurrent" class="stop-button is-hidden">Stop transcription</button><div id="downloadCurrent" class="is-hidden"></div></div>
+          <div><span class="section-label" data-i18n="LIVE TRANSCRIPT">{{ tr("LIVE TRANSCRIPT") }}</span><h1 id="previewTitle" data-i18n="No audio selected">{{ tr("No audio selected") }}</h1></div>
+          <div class="transcript-actions"><button id="stopCurrent" class="stop-button is-hidden" data-i18n="Stop transcription">{{ tr("Stop transcription") }}</button><div id="downloadCurrent" class="is-hidden"></div></div>
         </div>
         <div class="phase-progress" id="phaseProgress">
-          <div class="phase-row"><span>Preprocessing</span><div><i id="preprocessingBar"></i></div><b id="preprocessingLabel">0%</b></div>
-          <div class="phase-row"><span>Transcription</span><div><i id="transcriptionBar"></i></div><b id="transcriptionLabel">0%</b></div>
+          <div class="phase-row"><span data-i18n="Preprocessing">{{ tr("Preprocessing") }}</span><div><i id="preprocessingBar"></i></div><b id="preprocessingLabel">0%</b></div>
+          <div class="phase-row"><span data-i18n="Transcription">{{ tr("Transcription") }}</span><div><i id="transcriptionBar"></i></div><b id="transcriptionLabel">0%</b></div>
         </div>
+        {% if preferences %}{{ playback("queuePlayback", "queueAudio") }}{% endif %}
         <div class="live-stage">
-          <div id="emptyPreview" class="empty-preview"><div class="sound-orbit"><span></span><span></span><span></span><span></span><span></span></div><strong>Your transcript will appear here.</strong><p>Add one or more audio files from the panel on the right.</p></div>
-          <article id="transcriptText" class="transcript-text is-hidden" tabindex="0" aria-label="Transcript"></article>
-          <nav id="partNavigator" class="part-navigator is-hidden" aria-label="Transcript parts"></nav>
+          <div id="emptyPreview" class="empty-preview"><div class="sound-orbit"><span></span><span></span><span></span><span></span><span></span></div><strong data-i18n="Your transcript will appear here.">{{ tr("Your transcript will appear here.") }}</strong><p data-i18n="Add one or more audio files from the panel on the right.">{{ tr("Add one or more audio files from the panel on the right.") }}</p></div>
+          <article id="transcriptText" class="transcript-text is-hidden" tabindex="0" aria-label="{{ tr("Transcript") }}" data-i18n-aria-label="Transcript"></article>
+          <nav id="partNavigator" class="part-navigator is-hidden" aria-label="{{ tr("Transcript parts") }}" data-i18n-aria-label="Transcript parts"></nav>
         </div>
       </section>
+      {% if preferences %}
+      <section class="transcript-panel lecture-panel is-hidden" id="lecturePanel" aria-labelledby="lectureTitle">
+        <div class="transcript-toolbar">
+          <div class="lecture-heading">
+            <span class="section-label" id="lectureKind" data-i18n="HISTORY">{{ tr("HISTORY") }}</span>
+            <h1 id="lectureTitle"></h1>
+          </div>
+          <div class="transcript-actions">
+            <button type="button" class="secondary-button lecture-icon-button" id="renameLecture" aria-label="{{ tr("Edit title") }}" data-i18n-aria-label="Edit title" title="{{ tr("Edit title") }}" data-i18n-title="Edit title">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 20l4.4-1 11-11a1.8 1.8 0 0 0-3.4-3.4l-11 11L4 20Zm9.7-13.1 3.4 3.4"/></svg>
+            </button>
+            <button type="button" class="secondary-button lecture-icon-button" id="closeLecture" aria-label="{{ tr("Back to queue") }}" data-i18n-aria-label="Back to queue" title="{{ tr("Back to queue") }}" data-i18n-title="Back to queue">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+            </button>
+          </div>
+        </div>
+        <div class="lecture-controls">
+          <div id="recordingControls" class="lecture-control-row is-hidden">
+            <span class="record-dot" aria-hidden="true"></span>
+            <time id="recordingTimer">0:00</time>
+            <button type="button" class="secondary-button" id="pauseRecording" data-i18n="Pause">{{ tr("Pause") }}</button>
+            <button type="button" class="stop-button" id="stopRecording" data-i18n="Stop">{{ tr("Stop") }}</button>
+          </div>
+          <div id="lectureFiles" class="lecture-control-row is-hidden">
+            {{ playback("lecturePlayback", "lectureAudio") }}
+            <a class="secondary-button" id="downloadLectureAudio" data-i18n="Download audio">{{ tr("Download audio") }}</a>
+            <button type="button" class="secondary-button" id="showTranscriptSettings" aria-controls="lectureModelControls" aria-expanded="false" data-i18n="Transcribe…">{{ tr("Transcribe…") }}</button>
+            <button type="button" class="secondary-button is-hidden" id="historyManageModels" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>
+            <button type="button" class="secondary-button is-hidden" id="relinkLectureMedia" data-i18n="Link original file…">{{ tr("Link original file…") }}</button>
+            <button type="button" class="secondary-button is-hidden" id="lectureFinder" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
+            <input id="relinkLectureInput" type="file" accept="audio/*,.mp4,.mov" hidden>
+            <button type="button" class="secondary-button is-hidden" id="downloadLectureText" aria-expanded="false" aria-controls="lectureDownloadMenu">
+              <span data-i18n="Download">{{ tr("Download") }}</span><span class="history-menu-chevron" aria-hidden="true"></span>
+            </button>
+            <form class="history-transcribe-settings is-hidden" id="lectureModelControls">
+              <div class="history-transcribe-grid">
+                <label><span data-i18n="Model">{{ tr("Model") }}</span><select id="lectureModel" disabled></select></label>
+                <label><span data-i18n="Language">{{ tr("Language") }}</span><select id="lectureLanguage">
+                  {% for code, label in language_options.items() %}<option value="{{ code }}" data-i18n="{{ label }}">{{ tr(label) }}</option>{% endfor %}
+                </select></label>
+              </div>
+              <details class="history-transcribe-advanced" id="lectureAdvanced">
+                <summary data-i18n="Advanced options">{{ tr("Advanced options") }}</summary>
+                <div class="history-transcribe-options">
+                  <label id="lectureDeviceField" class="history-transcribe-field"><span data-i18n="Processing device">{{ tr("Processing device") }}</span><select id="lectureDevice"><option value="gpu">GPU</option><option value="cpu">CPU</option></select></label>
+                  <div class="history-cleaning-card">
+                    <label class="history-cleaning-toggle"><span data-i18n="Audio cleaning">{{ tr("Audio cleaning") }}</span><input type="checkbox" id="lecturePreprocessing" role="switch"><i aria-hidden="true"></i></label>
+                    <div class="history-transcribe-grid is-hidden" id="lectureCleaningOptions">
+                      <label><span data-i18n="Cleaning intensity">{{ tr("Cleaning intensity") }}</span><select id="lecturePreprocessMode" disabled>
+                        <option value="light" data-i18n="Gentle">{{ tr("Gentle") }}</option><option value="balanced" data-i18n="Balanced">{{ tr("Balanced") }}</option><option value="aggressive" data-i18n="Strong">{{ tr("Strong") }}</option>
+                      </select></label>
+                      <label class="history-transcribe-check"><input type="checkbox" id="lectureKeepProcessed" disabled><span data-i18n="Keep processed audio">{{ tr("Keep processed audio") }}</span></label>
+                    </div>
+                  </div>
+                </div>
+              </details>
+              <div class="history-transcribe-actions"><button type="submit" class="lecture-transcribe" id="reprocessLecture" data-i18n="Start transcription">{{ tr("Start transcription") }}</button></div>
+            </form>
+            <div class="history-transcribe-progress is-hidden" id="lectureProgress">
+              <label for="lectureProgressBar" id="lectureProgressLabel"></label>
+              <progress id="lectureProgressBar" max="100"></progress>
+              <button type="button" class="secondary-button is-hidden" id="stopLectureJob" data-i18n="Stop">{{ tr("Stop") }}</button>
+            </div>
+          </div>
+          <p id="lectureStatus" role="status"></p>
+        </div>
+        <div class="lecture-body">
+          <p id="lectureEmpty" class="lecture-empty"></p>
+          <article id="lectureTranscript" class="lecture-transcript is-hidden" tabindex="0" aria-label="{{ tr("Lecture transcript") }}" data-i18n-aria-label="Lecture transcript"></article>
+        </div>
+        <div id="lectureDownloadMenu" class="download-options history-download-menu" popover="auto" aria-label="{{ tr("Download format") }}" data-i18n-aria-label="Download format"></div>
+      </section>
+      {% endif %}
 
       <aside class="control-drawer" id="controlDrawer">
         <div class="drawer-scroll">
+          {% if preferences %}
+          <section class="drawer-section first-section live-section" aria-labelledby="recordingLiveTitle">
+            <div class="recording-settings">
+              <label class="live-toggle">
+                <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg></span>
+                <span>
+                  <strong id="recordingLiveTitle" data-i18n="Live transcript">{{ tr("Live transcript") }}</strong>
+                  <small data-i18n="Read the text as you record">{{ tr("Read the text as you record") }}</small>
+                </span>
+                <input id="recordingLive" type="checkbox" role="switch" aria-labelledby="recordingLiveTitle" checked disabled>
+                <span class="live-switch-track" aria-hidden="true"></span>
+              </label>
+              <div class="recording-options">
+                <label class="recording-language"><span data-i18n="Spoken language">{{ tr("Spoken language") }}</span>
+                  <span class="recording-language-picker">
+                    <select id="recordingLanguage" disabled><option value="it" data-i18n="Italian">{{ tr("Italian") }}</option></select>
+                  </span>
+                </label>
+                <button type="button" id="prepareRecordingModel" class="settings-button" title="{{ tr("Manage models…") }}">{{ tr("Manage models…") }}</button>
+              </div>
+              <p id="liveModelStatus" class="live-model-status" role="status"></p>
+              <p id="recordingNotice" class="form-error" role="status"></p>
+            </div>
+          </section>
+          {% endif %}
           <section class="drawer-section first-section">
-            <div class="drawer-heading"><div><span class="section-label">FILES</span><h2>Transcription queue</h2></div><span id="queueCount" class="count-badge">0</span></div>
-            <label class="dropzone" id="dropzone" for="fileInput"><input id="fileInput" type="file" accept="audio/*,.m4a,.mp4,.mov" multiple hidden><span class="upload-icon">＋</span><span><strong>Choose audio files</strong><small>or drag them here</small></span></label>
-            <div id="stagedWrap" class="staged-wrap is-hidden"><div class="staged-title"><span>Ready to add</span><button id="clearFiles" class="text-button">Clear</button></div><div id="stagedFiles" class="staged-files"></div></div>
+            <div class="drawer-heading"><div><span class="section-label" data-i18n="FILES">{{ tr("FILES") }}</span><h2 data-i18n="Transcription queue">{{ tr("Transcription queue") }}</h2></div><span id="queueCount" class="count-badge">0</span></div>
+            <label class="dropzone" id="dropzone" for="fileInput"><input id="fileInput" type="file" accept="audio/*,.m4a,.mp4,.mov" multiple hidden><span class="upload-icon">＋</span><span><strong data-i18n="Choose audio or video files">{{ tr("Choose audio or video files") }}</strong><small data-i18n="or drag them here">{{ tr("or drag them here") }}</small></span></label>
+            <div id="stagedWrap" class="staged-wrap is-hidden"><div class="staged-title"><span data-i18n="Ready to add">{{ tr("Ready to add") }}</span><button id="clearFiles" class="text-button" data-i18n="Clear">{{ tr("Clear") }}</button></div><div id="stagedFiles" class="staged-files"></div></div>
           </section>
 
           <section class="drawer-section">
-            <span class="section-label">SETTINGS</span>
+            <span class="section-label" data-i18n="SETTINGS">{{ tr("SETTINGS") }}</span>
             <div class="config-grid">
-              <label class="field"><span>Default language</span><select id="language">
+              <label class="field"><span data-i18n="{{ "Batch language" if preferences else "Default language" }}">{{ tr("Batch language" if preferences else "Default language") }}</span><select id="language">
                 {% for code, label in language_options.items() %}
-                <option value="{{ code }}"{% if code == default_language %} selected{% endif %}>{{ label }}</option>
+                <option value="{{ code }}"{% if code == default_language %} selected{% endif %} data-i18n="{{ label }}">{{ tr(label) }}</option>
                 {% endfor %}
               </select></label>
-              <label class="field"><span>Model</span><select id="model"><option value="Large">Large · Accurate</option><option value="Turbo">Turbo · Fast</option></select></label>
+              <label class="field"><span data-i18n="Model">{{ tr("Model") }}</span><select id="model"{% if preferences %} disabled{% endif %}>{% if not preferences %}<option value="Large" data-i18n="Whisper Large (Accurate)">{{ tr("Whisper Large (Accurate)") }}</option><option value="Turbo" data-i18n="Whisper Turbo (Fast)">{{ tr("Whisper Turbo (Fast)") }}</option>{% endif %}</select></label>
             </div>
-            <div class="device-setting"><strong>Processing device</strong><div class="segmented device-selector" id="computeDevices"><button class="active" data-value="gpu">GPU</button><button data-value="cpu">CPU</button></div></div>
-            <div class="option-title"><div><strong>Audio preprocessing</strong><small>Enable only for noisy recordings</small></div><label class="switch"><input id="usePreprocessing" type="checkbox"><span></span></label></div>
-            <div class="segmented preprocessing-selector" id="preprocessModes"><button class="active" data-value="light">Light</button><button data-value="balanced">Balanced</button><button data-value="aggressive">Strong</button></div>
-            <div class="sampling-setting" id="preprocessSampleRateSetting"><div class="option-title"><div><strong>Processed audio rate</strong><small>Original preserves the saved audio bandwidth</small></div></div><div class="segmented sample-rate-selector" id="preprocessSampleRate"><button class="active" data-value="source">Original</button><button data-value="32000">32 kHz</button><button data-value="16000">16 kHz</button></div></div>
-            <div class="worker-setting" id="preprocessWorkerSetting"><div class="option-title"><div><strong>Preprocessing workers</strong><small>Audio files processed at the same time</small></div></div><div class="segmented worker-selector" id="preprocessWorkers"><button data-value="1">1</button><button class="active" data-value="2">2</button><button data-value="3">3</button><button data-value="4">4</button></div></div>
-            <label class="check-row" for="keepProcessed"><input id="keepProcessed" type="checkbox"><span><strong>Keep processed audio</strong><small>Save the cleaned audio copy</small></span></label>
-            <label class="check-row" for="mergeFiles"><input id="mergeFiles" type="checkbox" aria-controls="mergeNameWrap stagedFiles"><span><strong>Merge transcripts</strong><small>Combine files into one transcript</small></span></label>
-            <label id="mergeNameWrap" class="field merge-name is-hidden"><span>Merged file name</span><input id="mergeName" value="merged_lectures" maxlength="80"></label>
-            <button id="startButton" class="primary-button" disabled><span>Add to queue</span><b>→</b></button><p id="formError" class="form-error"></p>
+            <div class="device-setting"><strong data-i18n="Processing device">{{ tr("Processing device") }}</strong><div class="segmented device-selector" id="computeDevices"><button class="active" data-value="gpu">GPU</button><button data-value="cpu">CPU</button></div>{% if preferences %}<span id="coreMLDevice" class="native-device is-hidden" data-i18n="Core ML · Automatic">{{ tr("Core ML · Automatic") }}</span>{% endif %}</div>
+            {% if preferences %}<button type="button" class="settings-button is-hidden" id="batchManageModels" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>{% endif %}
+            <div class="option-title"><div><strong data-i18n="Audio preprocessing">{{ tr("Audio preprocessing") }}</strong><small data-i18n="Enable only for noisy recordings">{{ tr("Enable only for noisy recordings") }}</small></div><label class="switch"><input id="usePreprocessing" type="checkbox"><span></span></label></div>
+            <div class="segmented preprocessing-selector" id="preprocessModes"><button class="active" data-value="light" data-i18n="Gentle">{{ tr("Gentle") }}</button><button data-value="balanced" data-i18n="Balanced">{{ tr("Balanced") }}</button><button data-value="aggressive" data-i18n="Strong">{{ tr("Strong") }}</button></div>
+            <div class="worker-setting" id="preprocessWorkerSetting"><div class="option-title"><div><strong data-i18n="Preprocessing workers">{{ tr("Preprocessing workers") }}</strong><small data-i18n="Audio files processed at the same time">{{ tr("Audio files processed at the same time") }}</small></div></div><div class="segmented worker-selector" id="preprocessWorkers"><button data-value="1">1</button><button class="active" data-value="2">2</button><button data-value="3">3</button><button data-value="4">4</button></div></div>
+            <label class="check-row" for="keepProcessed"><input id="keepProcessed" type="checkbox"><span><strong data-i18n="Keep processed audio">{{ tr("Keep processed audio") }}</strong><small data-i18n="Save the cleaned audio copy">{{ tr("Save the cleaned audio copy") }}</small></span></label>
+            {% if preferences %}<label class="check-row" for="keepOriginalMedia"><input id="keepOriginalMedia" type="checkbox" checked><span><strong data-i18n="Keep the original audio and video">{{ tr("Keep the original audio and video") }}</strong><small data-i18n="Play them in History and save a copy with the transcript in Finder.">{{ tr("Play them in History and save a copy with the transcript in Finder.") }}</small></span></label>{% endif %}
+            <label class="check-row" for="mergeFiles"><input id="mergeFiles" type="checkbox" aria-controls="mergeNameWrap stagedFiles"><span><strong data-i18n="Merge transcripts">{{ tr("Merge transcripts") }}</strong><small data-i18n="Combine files into one transcript">{{ tr("Combine files into one transcript") }}</small></span></label>
+            <label id="mergeNameWrap" class="field merge-name is-hidden"><span data-i18n="Merged file name">{{ tr("Merged file name") }}</span><input id="mergeName" value="merged_lectures" maxlength="80"></label>
+            <button id="startButton" class="primary-button" disabled><span data-i18n="Add to queue">{{ tr("Add to queue") }}</span><b>→</b></button><p id="formError" class="form-error"></p>
           </section>
 
           <section class="drawer-section queue-section">
-            <span class="section-label">QUEUE</span>
-            <div id="queueList" class="queue-list"><div class="queue-empty"><p>No audio in queue</p></div></div>
+            <span class="section-label" data-i18n="QUEUE">{{ tr("QUEUE") }}</span>
+            <div id="queueList" class="queue-list"><div class="queue-empty"><p data-i18n="No audio in queue">{{ tr("No audio in queue") }}</p></div></div>
           </section>
 
           <section id="readyFilesSection" class="drawer-section is-hidden" aria-labelledby="readyFilesTitle">
-            <h2 id="readyFilesTitle" class="ready-files-title">Ready files</h2>
+            <h2 id="readyFilesTitle" class="ready-files-title" data-i18n="Ready files">{{ tr("Ready files") }}</h2>
             <ul id="readyFiles" class="ready-files"></ul>
           </section>
         </div>
       </aside>
-      <button class="drawer-backdrop" id="drawerBackdrop" aria-label="Close controls"></button>
+      <button class="drawer-backdrop" id="drawerBackdrop" aria-label="{{ tr("Close controls") }}" data-i18n-aria-label="Close controls"></button>
     </div>
   </main>
+  {% if preferences %}
+  <dialog class="desktop-dialog" id="guideDialog" aria-labelledby="guideHeading">
+    <header class="guide-header">
+      <h2 id="guideHeading" data-i18n="Using Transcribo">{{ tr("Using Transcribo") }}</h2>
+      <form method="dialog">
+        <button type="submit" class="history-close guide-close" aria-label="{{ tr("Close guide") }}" data-i18n-aria-label="Close guide" title="{{ tr("Close guide") }}" data-i18n-title="Close guide" autofocus>
+          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+        </button>
+      </form>
+    </header>
+    <div class="guide-body">
+      {% call guide_card("🎙️", "Record a lesson", [
+        "Click Record at the top. Allow microphone access if your Mac asks.",
+        "Use Pause and Resume during a break. Click Stop to save the audio in History.",
+        "If you only want the audio, turn off Live transcript before you start. You can transcribe the audio later from History."
+      ]) %}
+        <div class="guide-preview" aria-hidden="true">
+          <span class="guide-chip"><i class="record-dot"></i><span data-i18n="Record">{{ tr("Record") }}</span></span>
+          <span>→</span>
+          <span class="guide-chip" data-i18n="Pause">{{ tr("Pause") }}</span>
+          <span class="guide-chip" data-i18n="Stop">{{ tr("Stop") }}</span>
+        </div>
+      {% endcall %}
+      {% call guide_card("💬", "See the words while you record", [
+        "Before your first lesson, connect to the internet and download Nemotron from Settings → Manage models. You can use it offline after the download.",
+        "Turn on Live transcript and choose the Spoken language. Click Record to see the text appear on the left.",
+        "If the model is still loading when you start, Transcribo can record the audio while it gets ready."
+      ]) %}
+        <div class="guide-preview" aria-hidden="true">
+          <span class="live-switch-track"></span>
+          <span data-i18n="Live transcript">{{ tr("Live transcript") }}</span>
+          <span class="guide-chip"><span data-i18n="Italian">{{ tr("Italian") }}</span><span>⌄</span></span>
+        </div>
+      {% endcall %}
+      {% call guide_card("📂", "Transcribe audio you already have", [
+        "Click Choose audio files or drag files into the box. Pick the language of the audio if you know it.",
+        "Pick Whisper Large for accuracy, Whisper Turbo for speed, or Nemotron to use the same model as Live transcript. The first time you use a model, Transcribo needs internet to download it.",
+        "If several files belong to the same lesson, turn on Merge transcripts. Then click Add to queue and watch the text appear on the left."
+      ]) %}
+        <div class="guide-preview" aria-hidden="true">
+          <span class="guide-chip" data-i18n="Choose audio files">{{ tr("Choose audio files") }}</span>
+          <span>→</span>
+          <span class="guide-chip" data-i18n="Add to queue">{{ tr("Add to queue") }}</span>
+        </div>
+      {% endcall %}
+      {% call guide_card("🕘", "Find and download your work", [
+        "Open History with the clock icon at the top. Choose an item on the right to see its text on the left.",
+        "Click the pencil to rename a recording. To transcribe it again, pick Whisper Large, Whisper Turbo or Nemotron and click Transcribe.",
+        "Use Download to save the text as plain text, Markdown or HTML."
+      ]) %}
+        <div class="guide-preview guide-history-preview" aria-hidden="true">
+          <span data-i18n="Transcript">{{ tr("Transcript") }}</span>
+          <span data-i18n="History">{{ tr("History") }}</span>
+        </div>
+      {% endcall %}
+      {{ guide_card("⚙️", "Set up Transcribo", [
+        "Open Settings with the gear and choose the archive location. Transcribo puts each lesson in its own folder. Use Show in Finder to open it.",
+        "Use App language for the menus and Appearance for the light or dark theme. Use Spoken language in the Live transcript card for the audio."
+      ]) }}
+      {{ guide_card("💡", "Before class", [
+        "Try a short recording. Put the Mac as close as you can to the speaker and check that you can hear the audio in History.",
+        "If the microphone is blocked, open your Mac’s System Settings, go to Privacy & Security → Microphone, and allow Transcribo."
+      ]) }}
+    </div>
+  </dialog>
+  <dialog class="history-dialog" id="lectureHistoryDialog" aria-labelledby="lectureHistoryHeading">
+    <div class="history-layout">
+      <div class="history-transcript-pane" id="historyTranscriptPane"></div>
+      <aside class="history-sidebar" aria-labelledby="lectureHistoryHeading">
+        <header class="history-header">
+          <h2 id="lectureHistoryHeading" data-i18n="History">{{ tr("History") }}</h2>
+          <button type="button" class="history-close" id="closeLectureHistory" aria-label="{{ tr("Close history") }}" data-i18n-aria-label="Close history" title="{{ tr("Close history") }}" data-i18n-title="Close history" autofocus>
+            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+          </button>
+        </header>
+        <div class="history-list">
+          <p class="history-empty" id="lectureHistoryEmpty" role="status" data-i18n="Loading recordings…">{{ tr("Loading recordings…") }}</p>
+          <ul id="lectureHistory"></ul>
+        </div>
+      </aside>
+    </div>
+  </dialog>
+  <dialog class="desktop-dialog setup-dialog" id="welcomeDialog" aria-labelledby="welcomeHeading">
+    <h2 id="welcomeHeading" data-i18n="Welcome to Transcribo">{{ tr("Welcome to Transcribo") }}</h2>
+    <p data-i18n="Record a lesson, see the transcript while you speak, or turn an audio file into editable text. Transcription runs on your Mac.">{{ tr("Record a lesson, see the transcript while you speak, or turn an audio file into editable text. Transcription runs on your Mac.") }}</p>
+    <div class="settings-section">
+      <h3 data-i18n="Microphone access">{{ tr("Microphone access") }}</h3>
+      <p data-i18n="Allow the microphone to record in Transcribo. You can import and transcribe files without it.">{{ tr("Allow the microphone to record in Transcribo. You can import and transcribe files without it.") }}</p>
+      <button type="button" class="settings-button" id="requestMicrophone" data-i18n="Allow microphone…">{{ tr("Allow microphone…") }}</button>
+      <p id="microphoneStatus" class="setup-status" role="status"></p>
+    </div>
+    <div class="settings-actions setup-footer">
+      <button type="button" class="settings-button setup-primary" id="chooseSetupModels" data-i18n="Choose models">{{ tr("Choose models") }}</button>
+    </div>
+  </dialog>
+  <dialog class="desktop-dialog setup-dialog" id="modelManager" aria-labelledby="modelManagerHeading">
+    <h2 id="modelManagerHeading" data-i18n="Transcription models">{{ tr("Transcription models") }}</h2>
+    <p data-i18n="Choose which models to download. Downloaded models appear in the model menus and work offline.">{{ tr("Choose which models to download. Downloaded models appear in the model menus and work offline.") }}</p>
+    <div class="model-manager-list">
+      {% for id, name, description in [
+        ("Large", "Whisper Large (Accurate)", "Best for accuracy on saved audio."),
+        ("Turbo", "Whisper Turbo (Fast)", "Faster transcription of saved audio."),
+        ("Nemotron", "Nemotron (Real-time)", "Live transcription and saved audio on Apple Silicon.")
+      ] %}
+      <label class="model-manager-row" data-model="{{ id }}" data-model-label="{{ name }}">
+        <input type="checkbox" disabled aria-labelledby="modelName{{ id }}" aria-describedby="modelDescription{{ id }}">
+        <span class="model-manager-copy">
+          <strong id="modelName{{ id }}" data-i18n="{{ name }}">{{ tr(name) }}</strong>
+          <small id="modelDescription{{ id }}" data-i18n="{{ description }}">{{ tr(description) }}</small>
+        </span>
+        <span class="model-manager-status" role="status"></span>
+      </label>
+      {% endfor %}
+    </div>
+    <p id="modelManagerError" class="form-error" role="status"></p>
+    <div class="settings-actions setup-footer">
+      <button type="button" class="settings-button" id="finishModelSetup" data-i18n="Done">{{ tr("Done") }}</button>
+      <button type="button" class="settings-button setup-primary" id="downloadSelectedModels" data-i18n="Download selected">{{ tr("Download selected") }}</button>
+    </div>
+  </dialog>
+  <dialog class="desktop-dialog" id="desktopSettings" aria-labelledby="desktopSettingsHeading">
+    <header>
+      <h2 id="desktopSettingsHeading" data-i18n="Settings">{{ tr("Settings") }}</h2>
+      <form method="dialog"><button class="settings-button" data-i18n="Done">{{ tr("Done") }}</button></form>
+    </header>
+    <div class="settings-section">
+      <label id="outputFolderLabel" data-i18n="Archive in Finder">{{ tr("Archive in Finder") }}</label>
+      <p class="archive-description" data-i18n="Each lesson gets its own folder with the transcript and any saved audio or video.">{{ tr("Each lesson gets its own folder with the transcript and any saved audio or video.") }}</p>
+      <p id="outputFolderPath" aria-labelledby="outputFolderLabel"></p>
+      <div class="settings-actions">
+        <button type="button" id="chooseFolder" class="settings-button" data-i18n="Choose Folder…">{{ tr("Choose Folder…") }}</button>
+        <button type="button" id="useDocumentsFolder" class="settings-button" data-i18n="Use Documents/Transcribo">{{ tr("Use Documents/Transcribo") }}</button>
+        <button type="button" id="showFolder" class="settings-button is-hidden" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
+      </div>
+    </div>
+    <div class="settings-section settings-selects">
+      <label class="field settings-interface-language"><span data-i18n="App language">{{ tr("App language") }}</span><select id="settingsInterfaceLanguage">
+        <option value="en" data-i18n="English">{{ tr("English") }}</option><option value="it" data-i18n="Italian">{{ tr("Italian") }}</option>
+      </select></label>
+      <label class="field"><span data-i18n="Default transcription language">{{ tr("Default transcription language") }}</span><select id="settingsLanguage">
+        {% for code, label in language_options.items() %}<option value="{{ code }}" data-i18n="{{ label }}">{{ tr(label) }}</option>{% endfor %}
+      </select></label>
+      <label class="field"><span data-i18n="Appearance">{{ tr("Appearance") }}</span><select id="settingsTheme">
+        <option value="system" data-i18n="System">{{ tr("System") }}</option><option value="light" data-i18n="Light">{{ tr("Light") }}</option><option value="dark" data-i18n="Dark">{{ tr("Dark") }}</option>
+      </select></label>
+    </div>
+    <div class="settings-section">
+      <button type="button" id="settingsManageModels" class="settings-button" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>
+    </div>
+    <div class="settings-section">
+      <button type="button" id="checkForUpdates" class="settings-button" data-i18n="Check for Updates…">{{ tr("Check for Updates…") }}</button>
+      <span id="desktopVersion"></span>
+    </div>
+    <p id="settingsError" role="status" class="form-error"></p>
+  </dialog>
+  <dialog class="desktop-dialog" id="lectureTitleDialog" aria-labelledby="lectureTitleHeading">
+    <form id="lectureTitleForm" novalidate>
+      <h2 id="lectureTitleHeading" data-i18n="Edit title">{{ tr("Edit title") }}</h2>
+      <label class="field"><span data-i18n="Title">{{ tr("Title") }}</span><input id="lectureTitleInput" maxlength="120" required></label>
+      <p class="form-error" role="status" id="lectureTitleError"></p>
+      <div class="settings-actions">
+        <button type="button" class="settings-button" id="cancelLectureTitle" data-i18n="Cancel">{{ tr("Cancel") }}</button>
+        <button type="submit" class="settings-button" id="saveLectureTitle" data-i18n="Save">{{ tr("Save") }}</button>
+      </div>
+    </form>
+  </dialog>
+  <script id="desktopPreferences" type="application/json">{{ preferences | tojson }}</script>
+  {% endif %}
+  <script id="interfaceTranslations" type="application/json">{{ interface_translations | tojson }}</script>
+  <script src="{{ url_for('static', filename='i18n.js') }}"></script>
+  {% if preferences %}<script src="{{ url_for('static', filename='media.js') }}"></script>{% endif %}
   <script src="{{ url_for('static', filename='app.js') }}"></script>
+  {% if preferences %}
+  <script src="{{ url_for('static', filename='desktop.js') }}"></script>
+  <script src="{{ url_for('static', filename='models.js') }}"></script>
+  <script src="{{ url_for('static', filename='lectures.js') }}"></script>
+  {% endif %}
 </body></html>
