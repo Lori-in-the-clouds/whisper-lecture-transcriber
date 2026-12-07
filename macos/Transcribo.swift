@@ -40,17 +40,30 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         return result
     }
 
-    private func appSupportDirectory() throws -> URL {
-        try fileManager.url(
+    private static let isBeta = Bundle.main.object(forInfoDictionaryKey: "TranscriboChannel") as? String == "beta"
+    private static var appName: String { isBeta ? "Transcribo Beta" : "Transcribo" }
+
+    private static func appSupportDirectory(named name: String? = nil) throws -> URL {
+        try FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true
-        ).appendingPathComponent("Transcribo", isDirectory: true)
+        ).appendingPathComponent(name ?? appName, isDirectory: true)
     }
 
     private var version: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
+        Bundle.main.object(forInfoDictionaryKey: "TranscriboVersion") as? String
+            ?? Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
     }
 
     static func main() {
+        if CommandLine.arguments.dropFirst().first == "--trash-history-entry" {
+            do {
+                try trashHistoryEntry()
+                exit(EXIT_SUCCESS)
+            } catch {
+                NSLog("Could not move history entry to Trash: %@", error.localizedDescription)
+                exit(EXIT_FAILURE)
+            }
+        }
         let application = NSApplication.shared
         let delegate = Transcribo()
         application.delegate = delegate
@@ -58,8 +71,27 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         application.run()
     }
 
+    private static func trashHistoryEntry() throws {
+        guard CommandLine.arguments.count == 3,
+              let id = CommandLine.arguments.last,
+              id.range(of: "^[a-f0-9]{32}$", options: .regularExpression) != nil else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        let library = try appSupportDirectory().appendingPathComponent("lectures", isDirectory: true)
+        let entry = library.appendingPathComponent(id, isDirectory: true)
+        let properties = try entry.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard properties.isDirectory == true, properties.isSymbolicLink != true,
+              entry.resolvingSymlinksInPath().deletingLastPathComponent() == library.resolvingSymlinksInPath(),
+              ["capture.json", "document.json"].contains(where: {
+                  FileManager.default.fileExists(atPath: entry.appendingPathComponent($0).path)
+              }) else {
+            throw CocoaError(.fileWriteInvalidFileName)
+        }
+        try FileManager.default.trashItem(at: entry, resultingItemURL: nil)
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if let support = try? appSupportDirectory(),
+        if let support = try? Self.appSupportDirectory(),
            let data = try? Data(contentsOf: support.appendingPathComponent("settings.json")),
            let settings = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            settings["interface_language"] as? String == "it" {
@@ -77,7 +109,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             styleMask: [.titled, .closable, .miniaturizable, .resizable],
             backing: .buffered, defer: false
         )
-        window.title = "Transcribo"
+        window.title = Self.appName
         window.minSize = NSSize(width: 660, height: 530)
         window.isReleasedWhenClosed = false
         startupLabel = NSTextField(wrappingLabelWithString: tr("Starting Transcribo…"))
@@ -107,9 +139,10 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 
     private func startBackend() throws {
         let helpers = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers")
-        let support = try appSupportDirectory()
+        let support = try Self.appSupportDirectory()
+        let previousSupport = Self.isBeta ? try Self.appSupportDirectory(named: "Transcribo") : nil
         try fileManager.createDirectory(at: support, withIntermediateDirectories: true)
-        recorder = try RecordingController(support: support, titleForRecording: { [weak self] date in
+        recorder = try RecordingController(support: support, previousSupport: previousSupport, titleForRecording: { [weak self] date in
             let style = Date.FormatStyle(date: .abbreviated, time: .shortened)
                 .locale(Locale(identifier: self?.interfaceLanguage ?? "en"))
             return self?.tr("Lecture {date}", ["date": date.formatted(style)]) ?? date.formatted(style)
@@ -127,6 +160,8 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         environment["TRANSCRIBER_DATA_DIR"] = support.path
         environment["TRANSCRIBER_UPLOAD_DIR"] = session.appendingPathComponent("uploads").path
         environment["TRANSCRIBER_DESKTOP_TOKEN"] = sessionToken
+        environment["TRANSCRIBER_DESKTOP_EXECUTABLE"] = Bundle.main.executableURL?.path
+        environment["TRANSCRIBO_CHANNEL"] = Self.isBeta ? "beta" : "stable"
         environment["TRANSCRIPTION_ENGINE"] = "mlx"
         environment["HF_HUB_DISABLE_TELEMETRY"] = "1"
         environment["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
@@ -415,7 +450,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             panel.canCreateDirectories = true
             panel.directoryURL = value.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? documents
             panel.prompt = tr("Choose Folder")
-            panel.message = tr("Transcribo creates a Transcribo folder in the location you choose.")
+            panel.message = tr("The app creates a folder named {name} in the location you choose.", ["name": Self.appName])
             panel.beginSheetModal(for: window) { response in
                 if response == .OK, let url = panel.url {
                     replyHandler(url.path, nil)
@@ -424,7 +459,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                 }
             }
         case "useDocumentsFolder":
-            let folder = documents.appendingPathComponent("Transcribo", isDirectory: true)
+            let folder = documents.appendingPathComponent(Self.appName, isDirectory: true)
             do {
                 try fileManager.createDirectory(at: folder, withIntermediateDirectories: true)
                 replyHandler(folder.path, nil)
@@ -449,6 +484,28 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             replyHandler(NSNull(), nil)
         case "version":
             replyHandler(version, nil)
+        case "storageInfo":
+            do {
+                let history = try Self.appSupportDirectory().appendingPathComponent("lectures", isDirectory: true)
+                replyHandler(["history": history.path, "archiveName": Self.appName], nil)
+            } catch {
+                replyHandler(nil, "The folder is unavailable. Choose a folder again.")
+            }
+        case "markRecording":
+            guard let (id, seconds) = recorder?.bookmarkPosition() else {
+                replyHandler(nil, "Invalid bookmark.")
+                return
+            }
+            Task {
+                do {
+                    try await postToLibrary("api/library/\(id)/bookmarks",
+                                            body: JSONEncoder().encode(["seconds": seconds]),
+                                            fallback: "Could not save the bookmark.")
+                    replyHandler(NSNull(), nil)
+                } catch {
+                    replyHandler(nil, error.localizedDescription)
+                }
+            }
         case "microphonePermission", "requestMicrophone":
             Task {
                 switch AVCaptureDevice.authorizationStatus(for: .audio) {

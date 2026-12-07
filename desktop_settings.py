@@ -7,13 +7,14 @@ from finder_archive import archive_root
 
 
 class DesktopSettings:
-    def __init__(self, path: Path, languages: set[str]) -> None:
+    def __init__(self, path: Path, languages: set[str], archive_folder: str = "Transcribo") -> None:
         self.path = path
+        self.archive_folder = archive_folder
         self.languages = languages
         self.lock = RLock()
         self.values = {
             "language": "auto", "interface_language": "en", "theme": "system",
-            "output_folder": None, "setup_complete": False,
+            "output_folder": None, "setup_complete": False, "enabled_models": None,
         }
         try:
             self.values.update(self._validate(json.loads(path.read_text(encoding="utf-8"))))
@@ -22,7 +23,7 @@ class DesktopSettings:
         self.legacy_output_directory = None
         if self.values["output_folder"]:
             previous = Path(self.values["output_folder"])
-            root = archive_root(previous)
+            root = archive_root(previous, self.archive_folder)
             if root != previous and previous.is_dir() and os.access(previous, os.W_OK | os.X_OK):
                 self.legacy_output_directory = previous
                 try:
@@ -43,6 +44,13 @@ class DesktopSettings:
             raise ValueError("Unsupported interface language.")
         if "setup_complete" in changes and not isinstance(changes["setup_complete"], bool):
             raise ValueError("Invalid settings.")
+        models = changes.get("enabled_models")
+        if models is not None and (
+            not isinstance(models, list)
+            or any(model not in ("Large", "Turbo", "Nemotron") for model in models)
+            or len(set(models)) != len(models)
+        ):
+            raise ValueError("Select supported transcription models.")
         if "output_folder" in changes:
             folder = changes["output_folder"]
             if folder is not None and (not isinstance(folder, str) or not Path(folder).is_absolute() or "\0" in folder):
@@ -53,13 +61,13 @@ class DesktopSettings:
         with self.lock:
             values = self.values.copy()
             if values["output_folder"]:
-                values["output_folder"] = str(archive_root(Path(values["output_folder"])))
+                values["output_folder"] = str(archive_root(Path(values["output_folder"]), self.archive_folder))
             return {**values, "folder_available": self.output_directory() is not None}
 
     def output_directory(self) -> Path | None:
         with self.lock:
             value = self.values["output_folder"]
-            path = archive_root(Path(value)) if value else None
+            path = archive_root(Path(value), self.archive_folder) if value else None
             return path if path and path.is_dir() and os.access(path, os.W_OK | os.X_OK) else None
 
     def update(self, changes: dict) -> dict:
@@ -70,7 +78,7 @@ class DesktopSettings:
                 try:
                     if not folder.is_dir():
                         raise OSError("Selected folder does not exist")
-                    folder = archive_root(folder)
+                    folder = archive_root(folder, self.archive_folder)
                     folder.mkdir(exist_ok=True)
                     with NamedTemporaryFile(prefix=".transcribo-", dir=folder):
                         pass

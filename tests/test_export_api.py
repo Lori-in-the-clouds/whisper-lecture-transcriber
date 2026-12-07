@@ -90,7 +90,63 @@ class ExportApiTests(unittest.TestCase):
             self.assertEqual(reloaded.snapshot(), {
                 "output_folder": str(new_folder.resolve() / "Transcribo"), "language": "it",
                 "theme": "dark", "interface_language": "it", "folder_available": True, "setup_complete": False,
+                "enabled_models": None,
             })
+
+    def test_beta_archive_and_model_selection_are_saved_separately(self):
+        languages = set(self.module.LANGUAGE_OPTIONS)
+        stable_path = self.outputs.parent / "stable.json"
+        beta_path = self.outputs.parent / "beta.json"
+        stable = self.module.DesktopSettings(stable_path, languages)
+        beta = self.module.DesktopSettings(beta_path, languages, "Transcribo Beta")
+        stable.update({"output_folder": str(self.outputs), "setup_complete": True})
+        self.assertFalse(beta.snapshot()["setup_complete"])
+        beta.update({"output_folder": str(self.outputs), "setup_complete": True, "enabled_models": ["Turbo"]})
+        reloaded = self.module.DesktopSettings(beta_path, languages, "Transcribo Beta")
+        self.assertEqual(reloaded.output_directory(), self.outputs.resolve() / "Transcribo Beta")
+        self.assertEqual(reloaded.snapshot()["enabled_models"], ["Turbo"])
+        self.assertEqual(stable.output_directory(), self.outputs.resolve() / "Transcribo")
+        self.assertIsNone(stable.snapshot()["enabled_models"])
+        with self.assertRaises(ValueError):
+            beta.update({"enabled_models": ["Turbo", "Turbo"]})
+
+    def test_history_trash_moves_a_whole_entry_and_preserves_finder_copies(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        entry_id = "a" * 32
+        source = {"texts": ["First part", "Second part"], "title": "Merged", "language": "en", "merged": True}
+        library.save_document(entry_id, source, created_at=1, model="Nemotron")
+        original = self.outputs.parent / "sample.mp3"
+        original.write_bytes(b"mp3")
+        library.archive_media(entry_id, 0, original, "sample.mp3", "audio", "audio/mpeg")
+        video = self.outputs.parent / "sample.mp4"
+        video.write_bytes(b"mp4")
+        library.archive_media(entry_id, 1, video, "sample.mp4", "video", "video/mp4")
+        finder = library.publish_to_finder(entry_id, self.outputs, part_heading="Part")
+        capture_id = "b" * 32
+        capture = library.directory / capture_id
+        capture.mkdir()
+        (capture / "capture.json").write_text(json.dumps({"title": "Active", "created_at": 2, "status": "recording"}))
+        trashed = self.outputs.parent / "trashed"
+
+        def trash(command, *, check):
+            self.assertEqual(command, ["/app/Transcribo", "--trash-history-entry", entry_id])
+            self.assertTrue(check)
+            (library.directory / entry_id).rename(trashed)
+
+        with (
+            patch.object(self.module, "library", library),
+            patch.object(self.module, "DESKTOP_EXECUTABLE", "/app/Transcribo"),
+            patch.object(self.module.subprocess, "run", side_effect=trash) as helper,
+        ):
+            self.assertEqual(self.client.delete(f"/api/library/{capture_id}").status_code, 409)
+            helper.assert_not_called()
+            self.assertEqual(self.client.delete(f"/api/library/{entry_id}").status_code, 200)
+            self.assertEqual(self.client.delete(f"/api/library/{entry_id}").status_code, 404)
+        self.assertTrue((trashed / "document.json").is_file())
+        self.assertEqual(len(list(trashed.glob("media-*"))), 2)
+        self.assertTrue(original.is_file())
+        self.assertTrue(video.is_file())
+        self.assertTrue((finder / "Merged.txt").is_file())
 
     def finish(self, job):
         self.manager._transcribe(job.id, Path(job.source_path))
@@ -189,6 +245,82 @@ class ExportApiTests(unittest.TestCase):
             self.assertEqual([item["text"] for item in updated["parts"]], ["Prima frase.", "Questions in English."])
             self.assertEqual(updated["parts"][0]["cues"], entry["parts"][0]["cues"])
             self.assertEqual(updated["created_at"], entry["created_at"])
+
+    def test_search_and_edit_keep_merged_playback_and_finder_in_sync(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        entry_id, other_id = "a" * 32, "b" * 32
+        url = f"/api/library/{entry_id}"
+        text = "🚀 Caffe\u0300.   Secondo caffè."
+        second = text.index("Secondo")
+        source = {"title": "Lezione", "language": "it", "texts": [text, "Caffè e tè."], "merged": True}
+        cues = [
+            [{"from": 0, "to": 9, "start": 2.0, "end": 4.0},
+             {"from": second, "to": len(text), "start": 8.0, "end": 10.0}],
+            [{"from": 0, "to": 11, "start": 1.0, "end": 2.0}],
+        ]
+        library.save_document(entry_id, source, created_at=2, model="Turbo", cues=cues)
+        library.save_document(other_id, {"texts": ["Caffè."], "language": "it", "title": "Altra lezione"},
+                              created_at=1, model="Turbo")
+        video = self.outputs / "Lezione.mp4"
+        video.write_bytes(b"mp4")
+        library.archive_media(entry_id, 0, video, video.name, "video", "video/mp4")
+        archive = library.publish_to_finder(entry_id, self.outputs, part_heading="Part {number}")
+        with patch.object(self.module, "library", library):
+            matches = self.client.get(url + "/search", query_string={"q": "CAFFE"}).json["matches"]
+            self.assertEqual([(m["part"], m["match"], m["time"]) for m in matches],
+                             [(0, "Caffe\u0300", 2.0), (0, "caffè", 8.0), (1, "Caffè", None)])
+            all_matches = self.client.get("/api/library/search?q=caffe").json["matches"]
+            self.assertEqual({match["id"] for match in all_matches}, {entry_id, other_id})
+            old = self.client.get(url).json["parts"]
+            revised = "🚀 Prima frase nuova.   Secondo caffè."
+            edit = {"parts": [
+                {"part": 0, "revision": old[0]["revision"], "text": revised},
+                {"part": 1, "revision": old[1]["revision"], "text": "Caffè.\n\nRisposta."},
+            ]}
+            stale = {"parts": [edit["parts"][0], {**edit["parts"][1], "revision": "stale"}]}
+            self.assertEqual(self.client.patch(url + "/transcript", json=stale).status_code, 409)
+            self.assertEqual(self.client.get(url).json["parts"], old)
+            self.assertEqual(self.client.patch(url + "/transcript", json=edit).status_code, 200)
+            self.assertEqual(self.client.patch(url + "/transcript", json=edit).status_code, 409)
+            parts = self.client.get(url).json["parts"]
+            updated = parts[0]
+            self.assertEqual(updated["text"], revised)
+            self.assertEqual(updated["cues"][0]["start"], 2.0)
+            self.assertEqual(updated["cues"][1]["from"], updated["text"].index("Secondo"))
+            self.assertEqual(updated["cues"][1]["end"], 10.0)
+            self.assertEqual(parts[1]["text"], "Caffè.\n\nRisposta.")
+            self.assertEqual(parts[1]["cues"][0]["start"], 1.0)
+            self.assertIn(updated["text"], (archive / "Lezione.txt").read_text())
+            with self.client.get(url + "/transcript?format=txt") as export:
+                self.assertEqual(export.status_code, 200)
+                self.assertIn(updated["text"], export.get_data(as_text=True))
+            self.assertEqual(self.client.get(url + "/search?q=nuova").json["matches"][0]["time"], 2.0)
+            deletion = {"parts": [{"part": 0, "revision": updated["revision"], "text": "Secondo caffè."}]}
+            self.assertEqual(self.client.patch(url + "/transcript", json=deletion).status_code, 200)
+            remaining = self.client.get(url).json["parts"][0]
+            self.assertEqual(remaining["cues"], [{"from": 0, "to": len("Secondo caffè."), "start": 8.0, "end": 10.0}])
+            with patch.object(self.module, "library", None):
+                self.assertEqual(self.client.get(url + "/search?q=nuova").status_code, 404)
+
+    def test_bookmarks_persist_and_can_be_renamed_after_recording(self):
+        entry_id = "c" * 32
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        directory = library.directory / entry_id
+        directory.mkdir(parents=True)
+        capture = {"title": "Lecture", "created_at": 1, "status": "recording", "language": "en"}
+        (directory / "capture.json").write_text(json.dumps(capture))
+        url = f"/api/library/{entry_id}"
+        with patch.object(self.module, "library", library):
+            bookmark = self.client.post(url + "/bookmarks", json={"seconds": 2.75}).json["bookmarks"][0]
+            self.assertEqual(self.client.post(url + "/bookmarks", json={"seconds": -1}).status_code, 400)
+            capture["status"] = "completed"
+            (directory / "capture.json").write_text(json.dumps(capture))
+            self.assertEqual(self.client.post(url + "/bookmarks", json={"seconds": 3}).status_code, 400)
+            response = self.client.patch(url + "/bookmarks", json={"id": bookmark["id"], "title": "Esempio"})
+            self.assertEqual(response.status_code, 200)
+            expected = [{**bookmark, "title": "Esempio"}]
+            self.assertEqual(self.client.get(url).json["bookmarks"], expected)
+            self.assertEqual(self.module.LectureLibrary(library.directory).bookmarks(entry_id), expected)
 
     def test_desktop_model_manager_reports_downloaded_weights_only(self):
         desktop = self.module.DesktopSettings(self.outputs.parent / "settings.json", set(self.module.LANGUAGE_OPTIONS))

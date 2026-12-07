@@ -31,7 +31,7 @@
 </head>
 <body>
   <main class="app-shell">
-    <header class="topbar">
+    <header class="topbar{% if preferences %} topbar-rounded{% endif %}">
       <a class="brand" href="/" aria-label="Transcribo"><span class="wave-mark"><i></i><i></i><i></i><i></i><i></i></span><strong>Transcribo</strong></a>
       <div class="topbar-actions">
         {% if preferences %}
@@ -76,6 +76,9 @@
             <button type="button" class="secondary-button lecture-icon-button" id="renameLecture" aria-label="{{ tr("Edit title") }}" data-i18n-aria-label="Edit title" title="{{ tr("Edit title") }}" data-i18n-title="Edit title">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 20l4.4-1 11-11a1.8 1.8 0 0 0-3.4-3.4l-11 11L4 20Zm9.7-13.1 3.4 3.4"/></svg>
             </button>
+            <button type="button" class="secondary-button lecture-icon-button lecture-trash is-hidden" id="trashLecture" aria-label="{{ tr("Move lecture to Trash") }}" data-i18n-aria-label="Move lecture to Trash" title="{{ tr("Move lecture to Trash") }}" data-i18n-title="Move lecture to Trash">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16m-14 0 1 13h10l1-13M9 7V4h6v3m-5 3v7m4-7v7"/></svg>
+            </button>
             <button type="button" class="secondary-button lecture-icon-button" id="closeLecture" aria-label="{{ tr("Back to queue") }}" data-i18n-aria-label="Back to queue" title="{{ tr("Back to queue") }}" data-i18n-title="Back to queue">
               <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
             </button>
@@ -87,6 +90,10 @@
             <time id="recordingTimer">0:00</time>
             <button type="button" class="secondary-button" id="pauseRecording" data-i18n="Pause">{{ tr("Pause") }}</button>
             <button type="button" class="stop-button" id="stopRecording" data-i18n="Stop">{{ tr("Stop") }}</button>
+            <button type="button" class="secondary-button review-action" id="markRecording">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4zM12 7v5m-2.5-2.5h5"/></svg>
+              <span data-i18n="Add bookmark">{{ tr("Add bookmark") }}</span>
+            </button>
           </div>
           <div id="lectureFiles" class="lecture-control-row is-hidden">
             {{ playback("lecturePlayback", "lectureAudio") }}
@@ -131,9 +138,38 @@
           </div>
           <p id="lectureStatus" role="status"></p>
         </div>
+        <div class="review-tools is-hidden" id="lectureReviewTools">
+          <div class="review-actions">
+            <button type="button" class="review-action review-icon is-hidden" id="toggleLectureSearch" aria-controls="lectureSearchBar" aria-expanded="false"
+                    aria-label="{{ tr("Find in transcript") }}" data-i18n-aria-label="Find in transcript" title="{{ tr("Find in transcript") }}" data-i18n-title="Find in transcript">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+            </button>
+            <button type="button" class="review-action review-icon is-hidden" id="toggleLectureEdit" aria-controls="lectureEditForm" aria-pressed="false"
+                    aria-label="{{ tr("Edit transcript") }}" data-i18n-aria-label="Edit transcript" title="{{ tr("Edit transcript") }}" data-i18n-title="Edit transcript">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l5-1 10-10a2.1 2.1 0 0 0-3-3L6 16l-2 4Zm10.5-12.5 3 3"/></svg>
+            </button>
+            <button type="button" class="review-action is-hidden" id="toggleLectureBookmarks" aria-controls="lectureBookmarks" aria-expanded="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
+              <span data-i18n="Bookmarks">{{ tr("Bookmarks") }}</span><small class="review-count" id="lectureBookmarkCount"></small>
+            </button>
+            <div class="review-edit-actions is-hidden" id="lectureEditActions">
+              <button type="button" class="review-action" id="cancelLectureEdit" data-i18n="Cancel">{{ tr("Cancel") }}</button>
+              <button type="submit" class="review-action review-save" id="saveLectureEdit" form="lectureEditForm" data-i18n="Save">{{ tr("Save") }}</button>
+            </div>
+          </div>
+          <div class="review-search is-hidden" id="lectureSearchBar">
+            <input id="lectureSearch" type="search" maxlength="160" autocomplete="off" aria-label="{{ tr("Find in transcript") }}" data-i18n-aria-label="Find in transcript" placeholder="{{ tr("Find in transcript") }}">
+            <span id="lectureSearchCount" role="status"></span>
+            <button type="button" class="review-action review-step" id="previousLectureMatch" aria-label="{{ tr("Previous match") }}" data-i18n-aria-label="Previous match">↑</button>
+            <button type="button" class="review-action review-step" id="nextLectureMatch" aria-label="{{ tr("Next match") }}" data-i18n-aria-label="Next match">↓</button>
+          </div>
+          <div class="review-bookmarks is-hidden" id="lectureBookmarks"></div>
+          <p id="lectureReviewError" class="form-error" role="status"></p>
+        </div>
         <div class="lecture-body">
           <p id="lectureEmpty" class="lecture-empty"></p>
           <article id="lectureTranscript" class="lecture-transcript is-hidden" tabindex="0" aria-label="{{ tr("Lecture transcript") }}" data-i18n-aria-label="Lecture transcript"></article>
+          <form id="lectureEditForm" class="lecture-transcript lecture-edit-form is-hidden" aria-label="{{ tr("Edit transcript") }}" data-i18n-aria-label="Edit transcript"></form>
         </div>
         <div id="lectureDownloadMenu" class="download-options history-download-menu" popover="auto" aria-label="{{ tr("Download format") }}" data-i18n-aria-label="Download format"></div>
       </section>
@@ -263,6 +299,11 @@
           <span data-i18n="History">{{ tr("History") }}</span>
         </div>
       {% endcall %}
+      {{ guide_card("🔖", "Review your lectures", [
+        "Use Search History to look across lectures, or Find in transcript to search the open lecture. Select a timed result to jump to that point.",
+        "While you record, click Add bookmark. You can rename your bookmarks and jump to them after you stop.",
+        "Click the pencil next to the magnifying glass to edit the transcript directly. Click Save when you are done."
+      ]) }}
       {{ guide_card("⚙️", "Set up Transcribo", [
         "Open Settings with the gear and choose the archive location. Transcribo puts each lesson in its own folder. Use Show in Finder to open it.",
         "Use App language for the menus and Appearance for the light or dark theme. Use Spoken language in the Live transcript card for the audio."
@@ -283,11 +324,29 @@
             <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
           </button>
         </header>
+        <label class="history-search">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+          <input id="historySearch" type="search" maxlength="160" autocomplete="off" data-i18n-aria-label="Search History" aria-label="{{ tr("Search History") }}" placeholder="{{ tr("Search History") }}">
+        </label>
         <div class="history-list">
           <p class="history-empty" id="lectureHistoryEmpty" role="status" data-i18n="Loading recordings…">{{ tr("Loading recordings…") }}</p>
           <ul id="lectureHistory"></ul>
+          <div id="historySearchContent" class="is-hidden">
+            <p class="history-empty" id="historySearchStatus" role="status"></p>
+            <ul id="historySearchResults"></ul>
+          </div>
         </div>
       </aside>
+    </div>
+  </dialog>
+  <dialog class="desktop-dialog setup-dialog" id="trashLectureDialog" aria-labelledby="trashLectureHeading" aria-describedby="trashLectureDescription">
+    <h2 id="trashLectureHeading" data-i18n="Move lecture to Trash?">{{ tr("Move lecture to Trash?") }}</h2>
+    <p id="trashLectureTitle"></p>
+    <p id="trashLectureDescription" data-i18n="The transcript and media stored in History will be moved to the macOS Trash.">{{ tr("The transcript and media stored in History will be moved to the macOS Trash.") }}</p>
+    <p class="form-error" id="trashLectureError" role="status"></p>
+    <div class="settings-actions setup-footer">
+      <button type="button" class="settings-button" id="cancelTrashLecture" data-i18n="Cancel" autofocus>{{ tr("Cancel") }}</button>
+      <button type="button" class="settings-button trash-confirm" id="confirmTrashLecture" data-i18n="Move to Trash">{{ tr("Move to Trash") }}</button>
     </div>
   </dialog>
   <dialog class="desktop-dialog setup-dialog" id="welcomeDialog" aria-labelledby="welcomeHeading">
@@ -299,13 +358,23 @@
       <button type="button" class="settings-button" id="requestMicrophone" data-i18n="Allow microphone…">{{ tr("Allow microphone…") }}</button>
       <p id="microphoneStatus" class="setup-status" role="status"></p>
     </div>
+    <div class="settings-section">
+      <h3 data-i18n="Archive in Finder">{{ tr("Archive in Finder") }}</h3>
+      <p id="setupFolderPath"></p>
+      <div class="settings-actions">
+        <button type="button" class="settings-button" id="chooseSetupFolder" data-i18n="Choose Folder…">{{ tr("Choose Folder…") }}</button>
+        <button type="button" class="settings-button" id="useSetupDocumentsFolder" data-i18n="Use Documents">{{ tr("Use Documents") }}</button>
+      </div>
+      <p class="form-error" id="setupFolderError" role="status"></p>
+    </div>
     <div class="settings-actions setup-footer">
-      <button type="button" class="settings-button setup-primary" id="chooseSetupModels" data-i18n="Choose models">{{ tr("Choose models") }}</button>
+      <button type="button" class="settings-button is-hidden" id="cancelWelcomeSetup" data-i18n="Cancel">{{ tr("Cancel") }}</button>
+      <button type="button" class="settings-button setup-primary" id="chooseSetupModels" data-i18n="Choose models" disabled>{{ tr("Choose models") }}</button>
     </div>
   </dialog>
   <dialog class="desktop-dialog setup-dialog" id="modelManager" aria-labelledby="modelManagerHeading">
     <h2 id="modelManagerHeading" data-i18n="Transcription models">{{ tr("Transcription models") }}</h2>
-    <p data-i18n="Choose which models to download. Downloaded models appear in the model menus and work offline.">{{ tr("Choose which models to download. Downloaded models appear in the model menus and work offline.") }}</p>
+    <p data-i18n="Choose which models to use. The app downloads any selected models that are missing.">{{ tr("Choose which models to use. The app downloads any selected models that are missing.") }}</p>
     <div class="model-manager-list">
       {% for id, name, description in [
         ("Large", "Whisper Large (Accurate)", "Best for accuracy on saved audio."),
@@ -324,8 +393,8 @@
     </div>
     <p id="modelManagerError" class="form-error" role="status"></p>
     <div class="settings-actions setup-footer">
-      <button type="button" class="settings-button" id="finishModelSetup" data-i18n="Done">{{ tr("Done") }}</button>
-      <button type="button" class="settings-button setup-primary" id="downloadSelectedModels" data-i18n="Download selected">{{ tr("Download selected") }}</button>
+      <button type="button" class="settings-button" id="cancelModelSetup" data-i18n="Cancel">{{ tr("Cancel") }}</button>
+      <button type="button" class="settings-button setup-primary" id="finishModelSetup" data-i18n="Use selected models">{{ tr("Use selected models") }}</button>
     </div>
   </dialog>
   <dialog class="desktop-dialog" id="desktopSettings" aria-labelledby="desktopSettingsHeading">
@@ -339,7 +408,7 @@
       <p id="outputFolderPath" aria-labelledby="outputFolderLabel"></p>
       <div class="settings-actions">
         <button type="button" id="chooseFolder" class="settings-button" data-i18n="Choose Folder…">{{ tr("Choose Folder…") }}</button>
-        <button type="button" id="useDocumentsFolder" class="settings-button" data-i18n="Use Documents/Transcribo">{{ tr("Use Documents/Transcribo") }}</button>
+        <button type="button" id="useDocumentsFolder" class="settings-button" data-i18n="Use Documents">{{ tr("Use Documents") }}</button>
         <button type="button" id="showFolder" class="settings-button is-hidden" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
       </div>
     </div>
@@ -356,6 +425,12 @@
     </div>
     <div class="settings-section">
       <button type="button" id="settingsManageModels" class="settings-button" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>
+      <button type="button" id="reopenSetup" class="settings-button" data-i18n="Run setup again…">{{ tr("Run setup again…") }}</button>
+    </div>
+    <div class="settings-section is-hidden" id="historyStorage">
+      <label id="historyStorageLabel" data-i18n="History storage">{{ tr("History storage") }}</label>
+      <p id="historyStoragePath" aria-labelledby="historyStorageLabel"></p>
+      <button type="button" id="showHistoryStorage" class="settings-button" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
     </div>
     <div class="settings-section">
       <button type="button" id="checkForUpdates" class="settings-button" data-i18n="Check for Updates…">{{ tr("Check for Updates…") }}</button>
@@ -384,5 +459,6 @@
   <script src="{{ url_for('static', filename='desktop.js') }}"></script>
   <script src="{{ url_for('static', filename='models.js') }}"></script>
   <script src="{{ url_for('static', filename='lectures.js') }}"></script>
+  <script src="{{ url_for('static', filename='lecture-tools.js') }}"></script>
   {% endif %}
 </body></html>

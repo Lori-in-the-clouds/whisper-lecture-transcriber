@@ -5,7 +5,7 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 destination="$(cd "${1:?Pass the DMG directory.}" && pwd)"
 download_url="${2:?Pass the release download URL prefix.}"
 generator="$root/build/swift-package/artifacts/sparkle/Sparkle/bin/generate_appcast"
-archive="Transcribo-macOS-arm64.dmg"
+archive="${3:-Transcribo-macOS-arm64.dmg}"
 
 staging="$(mktemp -d)"
 trap 'rm -rf "$staging"' EXIT

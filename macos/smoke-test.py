@@ -4,6 +4,7 @@ import http.cookiejar
 import json
 import os
 import plistlib
+import re
 import secrets
 import selectors
 import subprocess
@@ -15,7 +16,7 @@ import wave
 from pathlib import Path
 
 
-def check_backend(base: str, token: str, folder: Path, audio: Path | None) -> None:
+def check_backend(base: str, token: str, folder: Path, audio: Path | None, archive_name: str) -> None:
     client = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()),
@@ -35,14 +36,19 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None) -> No
 
     page = request("/", headers={"X-Transcribo-Token": token})
     assert b"<title>Transcribo</title>" in page and b'id="startRecording"' in page
-    assert b'id="lectureHistoryDialog"' in page
+    assert b'id="lectureHistoryDialog"' in page and b'id="trashLectureDialog"' in page
     assert b'id="guideDialog"' in page and b'id="welcomeDialog"' in page and b'id="modelManager"' in page
     assert b'id="recordingLanguage"' in page and b'id="preprocessSampleRate"' not in page
     assert b'id="lectureProgressBar"' in page and b'id="queuePlayback"' in page
     assert b'id="lectureDownloadMenu"' in page and b"Follow playback" not in page
-    for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js", "/static/i18n.js", "/static/models.js", "/static/media.js"):
+    assert b'topbar-rounded' in page
+    for control in ("historySearch", "toggleLectureSearch", "toggleLectureEdit", "markRecording"):
+        assert f'id="{control}"'.encode() in page
+    for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js",
+                 "/static/i18n.js", "/static/models.js", "/static/media.js", "/static/lecture-tools.js"):
         assert request(path)
     assert json.loads(request("/api/library")) == {"entries": []}
+    assert json.loads(request("/api/library/search?q=lecture")) == {"matches": [], "truncated": False}
     assert json.loads(request("/health"))["native_mlx"]
     initial = json.loads(request("/api/desktop/settings"))
     assert initial["theme"] == "system" and not initial["folder_available"] and not initial["setup_complete"]
@@ -50,8 +56,8 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None) -> No
     changes = {"output_folder": str(folder), "theme": "dark", "language": "en", "interface_language": "it", "setup_complete": True}
     saved = json.loads(request("/api/desktop/settings", method="PATCH",
                                headers={"Content-Type": "application/json"}, body=json.dumps(changes).encode()))
-    archive = folder.resolve() / "Transcribo"
-    assert saved == {**changes, "output_folder": str(archive), "folder_available": True}
+    archive = folder.resolve() / archive_name
+    assert saved == {**changes, "output_folder": str(archive), "folder_available": True, "enabled_models": None}
     assert json.loads(request("/api/desktop/settings")) == saved
     page = request("/")
     assert b'<html lang="it">' in page and b'>Come usare Transcribo<' in page
@@ -101,7 +107,16 @@ def main() -> None:
     with (contents / "Info.plist").open("rb") as info:
         bundle = plistlib.load(info)
     icon_name = bundle["CFBundleIconFile"]
-    assert bundle["CFBundleVersion"] == bundle["CFBundleShortVersionString"]
+    beta = bundle.get("TranscriboChannel") == "beta"
+    archive_name = "Transcribo Beta" if beta else "Transcribo"
+    if beta:
+        version = re.fullmatch(r"(\d+\.\d+\.\d+)-beta\.(\d+)", bundle["TranscriboVersion"])
+        assert version and version[1] == bundle["CFBundleShortVersionString"]
+        assert bundle["CFBundleVersion"] == f"{version[1]}b{version[2]}"
+        assert bundle["CFBundleIdentifier"].endswith(".beta")
+        assert "/beta-updates/" in bundle["SUFeedURL"]
+    else:
+        assert bundle["CFBundleVersion"] == bundle["CFBundleShortVersionString"]
     assert bundle["SUFeedURL"].startswith("https://") and bundle["SUFeedURL"].endswith("/appcast.xml")
     assert len(base64.b64decode(bundle["SUPublicEDKey"], validate=True)) == 32
     assert bundle["SUEnableAutomaticChecks"] and not bundle["SUAllowsAutomaticUpdates"]
@@ -131,6 +146,7 @@ def main() -> None:
             "TRANSCRIBER_DATA_DIR": str(root / "support"),
             "TRANSCRIPTION_ENGINE": "mlx",
             "HF_HUB_OFFLINE": "1",
+            "TRANSCRIBO_CHANNEL": "beta" if beta else "stable",
         }
         with (root / "backend.log").open("w+") as log, subprocess.Popen(
             [contents / "MacOS" / "transcribo-backend"], cwd=root, env=env,
@@ -143,7 +159,7 @@ def main() -> None:
                         raise TimeoutError("The packaged backend did not start.")
                     announcement = service.stdout.readline().decode().strip()
                 assert announcement.startswith("TRANSCRIBO_PORT="), announcement
-                check_backend("http://127.0.0.1:" + announcement.split("=")[1], token, folder, args.audio)
+                check_backend("http://127.0.0.1:" + announcement.split("=")[1], token, folder, args.audio, archive_name)
             except Exception:
                 log.seek(0)
                 print(log.read())
@@ -155,7 +171,7 @@ def main() -> None:
                 except subprocess.TimeoutExpired:
                     service.kill()
                     service.wait()
-        assert json.loads((root / "support" / "settings.json").read_text())["output_folder"] == str(folder.resolve() / "Transcribo")
+        assert json.loads((root / "support" / "settings.json").read_text())["output_folder"] == str(folder.resolve() / archive_name)
     print("Packaged FFmpeg, web UI, authentication, preferences, and recording history passed.")
 
 

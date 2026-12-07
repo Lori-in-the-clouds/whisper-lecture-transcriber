@@ -8,7 +8,21 @@ minimum_os=14.0
 identity="${MACOS_SIGN_IDENTITY:--}"
 destination="${DIST_DIR:-$root/dist}"
 
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a version such as 1.0.0." >&2; exit 1; }
+app_name=Transcribo
+asset_name=Transcribo-macOS-arm64.dmg
+marketing_version="$version"
+build_version="$version"
+beta=false
+if [[ "$version" =~ ^([0-9]+\.[0-9]+\.[0-9]+)-beta\.([1-9][0-9]{0,2})$ ]] && [[ "${BASH_REMATCH[2]}" -le 255 ]]; then
+    beta=true
+    marketing_version="${BASH_REMATCH[1]}"
+    build_version="${marketing_version}b${BASH_REMATCH[2]}"
+    app_name="Transcribo Beta"
+    asset_name=Transcribo-Beta-macOS-arm64.dmg
+elif ! [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+    echo "Use a version such as 1.0.0 or 1.1.0-beta.1." >&2
+    exit 1
+fi
 [[ "$(uname -m)" == arm64 ]] || { echo "Build on an Apple Silicon Mac." >&2; exit 1; }
 mkdir -p build "$destination"
 build="$(mktemp -d "${TMPDIR:-/tmp}/transcribo-build.XXXXXX")"
@@ -20,21 +34,33 @@ export MACOSX_DEPLOYMENT_TARGET="$minimum_os"
 export PYINSTALLER_CONFIG_DIR="$root/build/pyinstaller-cache"
 "$python" -m PyInstaller --noconfirm --distpath "$build/frozen" --workpath "$root/build/pyinstaller" macos/backend.spec
 
-app="$build/disk/Transcribo.app"
+app="$build/disk/$app_name.app"
 contents="$app/Contents"
 resources="$contents/Resources"
 mkdir -p "$build/disk"
 ditto --norsrc --noextattr --noqtn "$build/frozen/Transcribo.app" "$app"
 mkdir -p "$contents/Helpers"
-cp macos/Info.plist "$contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$contents/Info.plist"
-/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $version" "$contents/Info.plist"
+plist="$contents/Info.plist"
+cp macos/Info.plist "$plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $marketing_version" "$plist"
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_version" "$plist"
+icon="macos/Resources/Transcribo.png"
+if "$beta"; then
+    /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName $app_name" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleName $app_name" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :CFBundleIdentifier io.github.lori-in-the-clouds.transcribo.beta" "$plist"
+    /usr/libexec/PlistBuddy -c "Set :SUFeedURL https://raw.githubusercontent.com/Lori-in-the-clouds/whisper-lecture-transcriber/beta-updates/appcast.xml" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :TranscriboChannel string beta" "$plist"
+    /usr/libexec/PlistBuddy -c "Add :TranscriboVersion string $version" "$plist"
+    swift macos/Resources/beta-icon.swift "$icon" "$build/Transcribo-Beta.png"
+    icon="$build/Transcribo-Beta.png"
+fi
 iconset="$build/Transcribo.iconset"
 mkdir -p "$iconset"
 for size in 16 32 128 256 512; do
     retina=$((size * 2))
-    sips -z "$size" "$size" macos/Resources/Transcribo.png --out "$iconset/icon_${size}x${size}.png" >/dev/null
-    sips -z "$retina" "$retina" macos/Resources/Transcribo.png --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
+    sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
+    sips -z "$retina" "$retina" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns -o "$resources/Transcribo.icns" "$iconset"
 swift_options=(--package-path macos --scratch-path "$root/build/swift-package" --cache-path "$root/build/swift-package-cache" --disable-keychain -c release)
@@ -74,8 +100,8 @@ codesign --verify --deep --strict "$app"
 
 "$python" macos/verify-bundle.py "$app" "$minimum_os"
 ln -s /Applications "$build/disk/Applications"
-dmg="$build/Transcribo-macOS-arm64.dmg"
-hdiutil create -fs HFS+ -volname Transcribo -srcfolder "$build/disk" -format UDZO "$dmg"
+dmg="$build/$asset_name"
+hdiutil create -fs HFS+ -volname "$app_name" -srcfolder "$build/disk" -format UDZO "$dmg"
 if [[ "$identity" != "-" ]]; then
     codesign --force --sign "$identity" --timestamp "$dmg"
 fi

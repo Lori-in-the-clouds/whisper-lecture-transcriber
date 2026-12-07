@@ -3,6 +3,7 @@ const desktopError = $('#settingsError');
 const systemAppearance = matchMedia('(prefers-color-scheme: dark)');
 let desktopPreferences = JSON.parse($('#desktopPreferences').textContent);
 let desktopVersion = '';
+let desktopStorage = { archiveName: 'Transcribo', history: '' };
 
 function desktopCall(action, value) {
   return window.webkit.messageHandlers.transcribo.postMessage({ action, value: value ?? null });
@@ -20,9 +21,14 @@ function renderDesktopSettings({ refreshQueueLanguage = false } = {}) {
   $('#settingsLanguage').value = language;
   $('#settingsInterfaceLanguage').value = desktopPreferences.interface_language || 'en';
   $('#settingsTheme').value = theme;
-  $('#outputFolderPath').textContent = available ? path : t(path
+  const folderDescription = path
     ? 'The saved folder is unavailable. Choose a folder to save new transcripts.'
-    : 'Transcribo creates a Transcribo folder in the location you choose.');
+    : 'The app creates a folder named {name} in the location you choose.';
+  $('#outputFolderPath').textContent = available ? path : t(folderDescription, { name: desktopStorage.archiveName });
+  $('#setupFolderPath').textContent = $('#outputFolderPath').textContent;
+  $('#chooseSetupModels').disabled = !available;
+  $('#historyStoragePath').textContent = desktopStorage.history;
+  $('#historyStorage').classList.toggle('is-hidden', !desktopStorage.history);
   $('#chooseFolder').textContent = t(available ? 'Change Folder…' : 'Choose Folder…');
   $('#desktopVersion').textContent = desktopVersion ? t('Version {version}', { version: desktopVersion }) : '';
   $('#showFolder').classList.toggle('is-hidden', !available);
@@ -58,11 +64,11 @@ async function saveDesktopSettings(changes) {
   if ('theme' in changes) await desktopCall('appearance', desktopPreferences.theme);
 }
 
-function settingsAction(control, action) {
+function settingsAction(control, action, errorElement = desktopError) {
   control.disabled = true;
-  showInterfaceMessage(desktopError, '');
+  showInterfaceMessage(errorElement, '');
   return Promise.resolve().then(action).catch((error) => {
-    showInterfaceMessage(desktopError, error.message || String(error));
+    showInterfaceMessage(errorElement, error.message || String(error));
     renderDesktopSettings();
   }).finally(() => { control.disabled = false; });
 }
@@ -71,7 +77,11 @@ for (const [id, name] of [['settingsInterfaceLanguage', 'interface_language'], [
   const control = $(`#${id}`);
   control.onchange = () => settingsAction(control, () => saveDesktopSettings({ [name]: control.value }));
 }
-for (const [id, action] of [['chooseFolder', 'chooseFolder'], ['useDocumentsFolder', 'useDocumentsFolder']]) {
+for (const [id, action, errorElement] of [
+  ['chooseFolder', 'chooseFolder'], ['useDocumentsFolder', 'useDocumentsFolder'],
+  ['chooseSetupFolder', 'chooseFolder', $('#setupFolderError')],
+  ['useSetupDocumentsFolder', 'useDocumentsFolder', $('#setupFolderError')],
+]) {
   const button = $(`#${id}`);
   button.onclick = () => settingsAction(button, async () => {
     const path = await desktopCall(action, desktopPreferences.output_folder);
@@ -79,9 +89,10 @@ for (const [id, action] of [['chooseFolder', 'chooseFolder'], ['useDocumentsFold
       await saveDesktopSettings({ output_folder: path });
       showInterfaceMessage($('#formError'), '');
     }
-  });
+  }, errorElement);
 }
 $('#showFolder').onclick = () => settingsAction($('#showFolder'), () => desktopCall('showFolder', desktopPreferences.output_folder));
+$('#showHistoryStorage').onclick = () => settingsAction($('#showHistoryStorage'), () => desktopCall('showFolder', desktopStorage.history));
 $('#checkForUpdates').onclick = () => settingsAction($('#checkForUpdates'), () => desktopCall('checkForUpdates'));
 $('#settingsButton').onclick = showDesktopSettings;
 const guideDialog = $('#guideDialog');
@@ -95,5 +106,10 @@ renderDesktopSettings();
 desktopCall('version').then((version) => {
   desktopVersion = version;
   $('#desktopVersion').textContent = t('Version {version}', { version });
+}).catch(() => {});
+desktopCall('storageInfo').then((storage) => {
+  if (typeof storage?.archiveName !== 'string' || typeof storage.history !== 'string') return;
+  desktopStorage = storage;
+  renderDesktopSettings();
 }).catch(() => {});
 desktopCall('appearance', desktopPreferences.theme).catch(() => {});

@@ -1,7 +1,10 @@
 const modelManager = $('#modelManager');
 const welcomeDialog = $('#welcomeDialog');
 const modelRows = [...modelManager.querySelectorAll('[data-model]')];
-const downloadModels = $('#downloadSelectedModels');
+const finishModels = $('#finishModelSetup');
+let adoptReadyModels = false;
+const initialReady = new Set();
+let setupInProgress = false;
 let whisperModelState = {};
 let nativeModelState = {};
 let nemotronDownloadFailed = false;
@@ -19,6 +22,11 @@ function modelAvailability(model) {
   return typeof nativeModelState.modelReady === 'boolean' ? 'missing' : 'unknown';
 }
 
+function modelEnabled(model) {
+  const enabled = desktopPreferences.enabled_models;
+  return desktopPreferences.setup_complete && (!Array.isArray(enabled) || enabled.includes(model));
+}
+
 function renderModelManager() {
   const ready = [];
   for (const row of modelRows) {
@@ -26,7 +34,7 @@ function renderModelManager() {
     const state = modelAvailability(model);
     const checkbox = row.querySelector('input');
     let message = {
-      unknown: 'Checking…', ready: 'Downloaded', downloading: 'Downloading…',
+      unknown: 'Checking…', ready: 'Already on this Mac', downloading: 'Downloading…',
       failed: 'Download failed', missing: 'Available to download',
     }[state];
     if (model === 'Nemotron' && state === 'downloading') {
@@ -37,13 +45,20 @@ function renderModelManager() {
     const status = row.querySelector('.model-manager-status');
     if (status.textContent !== message) status.textContent = message;
     if (state === 'ready') {
-      ready.push([model, modelLabel]);
-      checkbox.checked = false;
+      if (modelEnabled(model)) ready.push([model, modelLabel]);
+      if (modelManager.open && adoptReadyModels && !initialReady.has(model)) {
+        checkbox.checked = true;
+        initialReady.add(model);
+      }
     }
     row.dataset.status = state;
-    checkbox.disabled = modelDownloadRunning || !['missing', 'failed'].includes(state);
+    checkbox.disabled = modelDownloadRunning || ['unknown', 'downloading'].includes(state);
   }
-  downloadModels.disabled = modelDownloadRunning || !modelRows.some((row) => row.querySelector('input:checked:not(:disabled)'));
+  const selected = modelRows.filter((row) => row.querySelector('input').checked);
+  finishModels.disabled = modelDownloadRunning || selected.some((row) => row.querySelector('input').disabled);
+  finishModels.textContent = t(modelDownloadRunning ? 'Downloading…' :
+    selected.length ? 'Use selected models' : 'Continue without models');
+  $('#cancelModelSetup').disabled = modelDownloadRunning;
   const signature = ready.map(([model]) => model).join(',');
   if (signature !== readyModelSignature) {
     readyModelSignature = signature;
@@ -99,7 +114,16 @@ function watchWhisperDownloads() {
 }
 
 function showModelManager() {
-  if (!modelManager.open) modelManager.showModal();
+  if (!modelManager.open) {
+    initialReady.clear();
+    adoptReadyModels = desktopPreferences.setup_complete && !Array.isArray(desktopPreferences.enabled_models);
+    for (const row of modelRows) {
+      row.querySelector('input').checked = desktopPreferences.enabled_models?.includes(row.dataset.model) || false;
+    }
+    showInterfaceMessage($('#modelManagerError'), '');
+    modelManager.showModal();
+    renderModelManager();
+  }
   if (!modelDownloadRunning) {
     refreshWhisperModels().catch((error) => showInterfaceMessage($('#modelManagerError'), error.message));
   }
@@ -108,36 +132,42 @@ function showModelManager() {
   });
 }
 
-downloadModels.onclick = async () => {
-  const selected = modelRows.filter((row) => row.querySelector('input:checked:not(:disabled)'));
-  if (!selected.length || modelDownloadRunning) return;
+finishModels.onclick = async () => {
+  if (modelDownloadRunning) return;
+  const selected = modelRows.filter((row) => row.querySelector('input').checked).map((row) => row.dataset.model);
+  adoptReadyModels = false;
   modelDownloadRunning = true;
   clearTimeout(whisperStatusTimer);
   showInterfaceMessage($('#modelManagerError'), '');
   renderModelManager();
   try {
-    for (const row of selected) {
-      const model = row.dataset.model;
-      try {
-        if (model === 'Nemotron') {
-          nemotronDownloadFailed = false;
+    for (const model of selected) {
+      if (modelAvailability(model) === 'ready') continue;
+      if (model === 'Nemotron') {
+        nemotronDownloadFailed = false;
+        try {
           receiveNativeModel(await desktopCall('downloadNemotron'));
-        } else {
-          await refreshWhisperModels({
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ model }),
-          });
-          while (modelAvailability(model) === 'downloading') {
-            await new Promise((resolve) => setTimeout(resolve, 900));
-            await refreshWhisperModels();
-          }
+        } catch (error) {
+          nemotronDownloadFailed = true;
+          throw error;
         }
-      } catch (error) {
-        if (model === 'Nemotron') nemotronDownloadFailed = true;
-        showInterfaceMessage($('#modelManagerError'), error.message);
-        renderModelManager();
+      } else {
+        await refreshWhisperModels({
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model }),
+        });
+        while (modelAvailability(model) === 'downloading') {
+          await new Promise((resolve) => setTimeout(resolve, 900));
+          await refreshWhisperModels();
+        }
       }
+      if (modelAvailability(model) !== 'ready') throw new Error('Could not download every selected model. Try again.');
     }
+    await saveDesktopSettings({ enabled_models: selected, ...(setupInProgress ? { setup_complete: true } : {}) });
+    setupInProgress = false;
+    modelManager.close();
+  } catch (error) {
+    showInterfaceMessage($('#modelManagerError'), error.message);
   } finally {
     modelDownloadRunning = false;
     renderModelManager();
@@ -165,31 +195,47 @@ $('#requestMicrophone').onclick = async () => {
     showInterfaceMessage($('#microphoneStatus'), error.message);
   } finally {
     control.disabled = false;
-    $('#chooseSetupModels').disabled = false;
+    $('#chooseSetupModels').disabled = !desktopPreferences.folder_available;
   }
 };
 $('#chooseSetupModels').onclick = () => {
   welcomeDialog.close();
   showModelManager();
 };
-welcomeDialog.addEventListener('cancel', (event) => event.preventDefault());
-modelManager.addEventListener('cancel', (event) => {
-  if (!desktopPreferences.setup_complete) event.preventDefault();
-});
-$('#finishModelSetup').onclick = async () => {
-  const button = $('#finishModelSetup');
-  button.disabled = true;
-  try {
-    const firstRun = !desktopPreferences.setup_complete;
-    if (firstRun) await saveDesktopSettings({ setup_complete: true });
-    modelManager.close();
-    if (firstRun && !desktopPreferences.folder_available) showDesktopSettings();
-  } catch (error) {
-    showInterfaceMessage($('#modelManagerError'), error.message);
-  } finally {
-    button.disabled = false;
-  }
+function openSetup() {
+  setupInProgress = true;
+  $('#cancelWelcomeSetup').classList.toggle('is-hidden', !desktopPreferences.setup_complete);
+  renderDesktopSettings();
+  welcomeDialog.showModal();
+  desktopCall('microphonePermission').then((permission) => {
+    if (!microphonePermission) microphonePermission = permission;
+    renderMicrophonePermission();
+  }).catch((error) => showInterfaceMessage($('#setupFolderError'), error.message));
+}
+
+function closeWelcome() {
+  setupInProgress = false;
+  welcomeDialog.close();
+}
+
+$('#reopenSetup').onclick = () => {
+  desktopDialog.close();
+  openSetup();
 };
+$('#cancelWelcomeSetup').onclick = closeWelcome;
+welcomeDialog.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  if (desktopPreferences.setup_complete) closeWelcome();
+});
+function cancelModelSetup() {
+  modelManager.close();
+  if (setupInProgress) openSetup();
+}
+$('#cancelModelSetup').onclick = cancelModelSetup;
+modelManager.addEventListener('cancel', (event) => {
+  event.preventDefault();
+  if (!modelDownloadRunning) cancelModelSetup();
+});
 for (const id of ['settingsManageModels', 'batchManageModels', 'historyManageModels']) {
   $(`#${id}`).onclick = showModelManager;
 }
@@ -203,11 +249,7 @@ renderModelManager();
 refreshWhisperModels().catch(() => {});
 desktopCall('recordingState').then(receiveNativeModel).catch(() => {});
 if (!desktopPreferences.setup_complete) {
-  welcomeDialog.showModal();
-  desktopCall('microphonePermission').then((permission) => {
-    if (!microphonePermission) microphonePermission = permission;
-    renderMicrophonePermission();
-  }).catch((error) => showInterfaceMessage($('#microphoneStatus'), error.message));
+  openSetup();
 } else if (!desktopPreferences.folder_available) {
   desktopDialog.showModal();
 }

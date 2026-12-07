@@ -1,3 +1,6 @@
+// Media players round timestamps when seeking to a segment boundary.
+const playbackTimeTolerance = 0.001;
+
 class MediaPlayback {
   constructor(panel, scrollHost, onPartChange = () => {}) {
     this.panel = panel;
@@ -72,9 +75,9 @@ class MediaPlayback {
     this.highlight();
   }
 
-  bindText(container, part, text, cues = []) {
+  bindText(container, part, text, cues = [], highlights = []) {
     const playable = Boolean(this.parts[part]?.url);
-    const signature = JSON.stringify([this.key, part, playable, text, cues, document.documentElement.lang]);
+    const signature = JSON.stringify([this.key, part, playable, text, cues, highlights, document.documentElement.lang]);
     const previous = this.displays.get(container);
     if (previous?.signature === signature) {
       this.cues.set(part, previous.buttons);
@@ -84,15 +87,33 @@ class MediaPlayback {
     const characters = Array.from(text);
     const buttons = [];
     let cursor = 0;
+    let matchIndex = 0;
+    const appendText = (parent, start, end) => {
+      while (matchIndex < highlights.length && highlights[matchIndex].to <= start) matchIndex++;
+      for (let index = matchIndex; index < highlights.length && highlights[index].from < end; index++) {
+        const match = highlights[index];
+        const first = Math.max(start, match.from);
+        const last = Math.min(end, match.to);
+        if (first >= last) continue;
+        parent.append(localizeTranscriptText(characters.slice(start, first).join('')));
+        const mark = document.createElement('mark');
+        mark.className = 'review-match';
+        mark.dataset.reviewMatch = match.index;
+        mark.textContent = characters.slice(first, last).join('');
+        parent.append(mark);
+        start = last;
+      }
+      parent.append(localizeTranscriptText(characters.slice(start, end).join('')));
+    };
     for (const cue of playable ? cues : []) {
       if (!Number.isInteger(cue.from) || !Number.isInteger(cue.to) || cue.from < cursor ||
           cue.to <= cue.from || cue.to > characters.length || cue.end <= cue.start) continue;
-      fragment.append(localizeTranscriptText(characters.slice(cursor, cue.from).join('')));
+      appendText(fragment, cursor, cue.from);
       const button = document.createElement('span');
       button.className = 'transcript-cue';
       button.tabIndex = 0;
       button.setAttribute('role', 'button');
-      button.textContent = characters.slice(cue.from, cue.to).join('');
+      appendText(button, cue.from, cue.to);
       button.title = t('Jump to {time}', { time: this.timestamp(cue.start) });
       button.onclick = () => this.seek(part, cue.start);
       button.onkeydown = (event) => {
@@ -105,7 +126,7 @@ class MediaPlayback {
       buttons.push({ ...cue, button });
       cursor = cue.to;
     }
-    fragment.append(localizeTranscriptText(characters.slice(cursor).join('')));
+    appendText(fragment, cursor, characters.length);
     container.replaceChildren(fragment);
     this.displays.set(container, { signature, buttons });
     this.cues.set(part, buttons);
@@ -134,7 +155,7 @@ class MediaPlayback {
 
   highlight(seeking = false) {
     const cues = this.cues.get(this.part) || [];
-    const time = this.player && !this.player.ended ? this.player.currentTime : -1;
+    const time = this.player && !this.player.ended ? this.player.currentTime + playbackTimeTolerance : -1;
     let left = 0;
     let right = cues.length;
     while (left < right) {

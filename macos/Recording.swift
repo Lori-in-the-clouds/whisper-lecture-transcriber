@@ -219,6 +219,7 @@ private final class RecordingAudio: @unchecked Sendable {
 final class RecordingController {
     private let root: URL
     private let modelLocation: URL
+    private let previousModelLocation: URL?
     private let modelDirectory: URL
     private let defaults: UserDefaults
     private let onChange: () -> Void
@@ -245,12 +246,13 @@ final class RecordingController {
     var isActive: Bool { capture != nil || starting }
     var fileModelBusy: Bool { isActive || savedTranscription != nil || importing || downloadProgress != nil }
 
-    init(support: URL, defaults: UserDefaults = .standard,
+    init(support: URL, previousSupport: URL? = nil, defaults: UserDefaults = .standard,
          titleForRecording: @escaping (Date) -> String = { "Lecture " + $0.formatted(date: .abbreviated, time: .shortened) },
          onSaved: @escaping (String) async -> Void = { _ in },
          onChange: @escaping () -> Void) throws {
         root = support.appendingPathComponent("lectures", isDirectory: true)
         modelLocation = support.appendingPathComponent("nemotron-model-path")
+        previousModelLocation = previousSupport?.appendingPathComponent("nemotron-model-path")
         modelDirectory = support.appendingPathComponent("Models", isDirectory: true)
         self.defaults = defaults
         recordingLanguage = defaults.string(forKey: "recordingLanguage").flatMap(RecordingLanguage.init(rawValue:)) ?? .italian
@@ -270,9 +272,12 @@ final class RecordingController {
     }
 
     private var cachedModel: URL? {
-        guard let path = try? String(contentsOf: modelLocation, encoding: .utf8) else { return nil }
-        let directory = URL(fileURLWithPath: path, isDirectory: true)
-        return hasModelFiles(directory) ? directory : nil
+        for location in [modelLocation, previousModelLocation].compactMap({ $0 }) {
+            guard let path = try? String(contentsOf: location, encoding: .utf8) else { continue }
+            let directory = URL(fileURLWithPath: path, isDirectory: true)
+            if hasModelFiles(directory) { return directory }
+        }
+        return nil
     }
 
     private func hasModelFiles(_ directory: URL) -> Bool {
@@ -309,6 +314,11 @@ final class RecordingController {
             ]
         }
         return state
+    }
+
+    func bookmarkPosition() -> (String, TimeInterval)? {
+        guard let capture, let audio, ["recording", "paused"].contains(capture.status) else { return nil }
+        return (capture.id, audio.duration)
     }
 
     func prepareModel() async throws {

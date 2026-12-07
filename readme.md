@@ -49,7 +49,7 @@ Enable **Audio preprocessing** in the queue, or open **Transcribe… → Advance
 ## Review, organize, and export your lectures
 
 - **Synchronized playback.** Play an audio file or MP4. When timestamps are available, the transcript highlights the current passage and scrolls along automatically. Click a passage to jump to that point.
-- **History.** Open the clock icon to find lectures, rename them, play saved media, or transcribe a file again. You can choose a model, language, and audio cleanup settings and see the progress.
+- **History.** Open the clock icon to find lectures, rename them, play saved media, or transcribe a file again. Use the Trash icon to remove a lecture and its stored files from History.
 - **Merge multiple parts.** If a lecture spans several files, reorder them in the queue and select **Merge transcripts**. The original files you keep are stored together and numbered in lecture order.
 - **Export your transcript.** Use **Download** to save the text as TXT, Markdown, or HTML.
 
@@ -75,6 +75,14 @@ Transcribo/
 
 In **History**, click **Show in Finder** to open a lecture’s folder. For an older entry, **Organize in Finder…** can copy it into the archive.
 
+**Settings → History storage** shows where Transcribo keeps its own copies of saved lectures. Use **Run setup again…** to review the microphone permission, archive folder, and active models. Transcribo can reuse Nemotron from a previous installation and Whisper from the local Hugging Face cache.
+
+### Search and edit lecture transcripts
+
+- **Search History** finds text across saved lectures. **Find in transcript** searches the open lecture and highlights matching text. Select a timed result to jump to that point in the audio or video.
+- **Add bookmark** marks the current point while you record. Open **Bookmarks** to rename a marker or jump back to it after recording.
+- The **pencil next to the magnifying glass** lets you edit directly in the transcript. Save to update search results, exports, and the Finder archive while keeping text linked to playback.
+
 ## Development
 
 <details>
@@ -99,7 +107,9 @@ build/macos-venv/bin/python -m pip install --no-index --find-links build/wheels 
 PYTHON="$PWD/build/macos-venv/bin/python" bash macos/build-dmg.sh
 ```
 
-The local build creates an ad hoc-signed DMG at `dist/Transcribo-macOS-arm64.dmg`. To publish a release, update the version in `macos/Info.plist` and use the matching tag, such as `v1.0.0`. The [macOS workflow](.github/workflows/macos.yml) checks the version, signs and notarizes the DMG, and publishes it to GitHub Releases with the signed Sparkle update feed, checksums, and corresponding FFmpeg source archive.
+The local build creates an ad hoc-signed DMG at `dist/Transcribo-macOS-arm64.dmg`. To publish a release, update both version fields in `macos/Info.plist` and use the matching tag, such as `v1.0.1`. With all signing secrets configured, the [macOS workflow](.github/workflows/macos.yml) signs and notarizes the DMG and publishes it to GitHub Releases. For a locally built release, use `macos/generate-appcast.sh` to sign the update feed and upload the DMG, `appcast.xml`, SHA-256 checksums, and matching FFmpeg source archive together.
+
+Pass a version such as `1.1.0-beta.1` to `macos/build-dmg.sh` to build `Transcribo-Beta-macOS-arm64.dmg`. The beta has its own app bundle, History, preferences, and Finder archive. For a beta release, attach that DMG to the matching GitHub pre-release and publish its locally signed `appcast.xml` on the `beta-updates` branch. Use `macos/generate-appcast.sh` with the pre-release asset URL prefix and `Transcribo-Beta-macOS-arm64.dmg` as its third argument.
 
 | GitHub Actions secret | Value |
 | --- | --- |

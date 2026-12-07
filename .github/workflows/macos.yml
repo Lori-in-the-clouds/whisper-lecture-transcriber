@@ -18,6 +18,7 @@ jobs:
     timeout-minutes: 45
     outputs:
       version: ${{ steps.version.outputs.value }}
+      signed_release: ${{ steps.signing.outputs.enabled }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -44,8 +45,18 @@ jobs:
             exit 1
           fi
           printf 'value=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Check release signing configuration
+        id: signing
+        env:
+          SIGNING_CONFIGURED: ${{ secrets.MACOS_CERTIFICATE_BASE64 != '' && secrets.MACOS_CERTIFICATE_PASSWORD != '' && secrets.MACOS_SIGN_IDENTITY != '' && secrets.APPLE_NOTARY_KEY_BASE64 != '' && secrets.APPLE_NOTARY_KEY_ID != '' && secrets.APPLE_NOTARY_ISSUER != '' && secrets.SPARKLE_PRIVATE_ED_KEY != '' }}
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push && "$SIGNING_CONFIGURED" == true ]]; then
+            echo 'enabled=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'enabled=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: Import Apple Developer ID
-        if: github.event_name == 'push'
+        if: steps.signing.outputs.enabled == 'true'
         env:
           CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
           CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
@@ -67,9 +78,10 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.value }}
           MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          SIGNED_RELEASE: ${{ steps.signing.outputs.enabled }}
           DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
         run: |
-          if [[ "$GITHUB_EVENT_NAME" != push ]]; then unset MACOS_SIGN_IDENTITY; fi
+          if [[ "$SIGNED_RELEASE" != true ]]; then unset MACOS_SIGN_IDENTITY; fi
           bash macos/build-dmg.sh "$VERSION"
       - name: Verify the installed app and smoke test the packaged backend
         run: |
@@ -81,7 +93,7 @@ jobs:
           codesign --verify --deep --strict "$test_dir/install/Transcribo.app"
           python macos/smoke-test.py "$test_dir/install/Transcribo.app"
       - name: Notarize and staple the DMG
-        if: github.event_name == 'push'
+        if: steps.signing.outputs.enabled == 'true'
         env:
           NOTARY_KEY_BASE64: ${{ secrets.APPLE_NOTARY_KEY_BASE64 }}
           NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
@@ -98,7 +110,7 @@ jobs:
           xcrun stapler staple "$dmg"
           xcrun stapler validate "$dmg"
       - name: Sign the in-app update feed
-        if: github.event_name == 'push'
+        if: steps.signing.outputs.enabled == 'true'
         env:
           SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
           VERSION: ${{ steps.version.outputs.value }}
@@ -119,7 +131,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push'
+    if: needs.build.outputs.signed_release == 'true'
     needs: build
     runs-on: ubuntu-latest
     permissions:

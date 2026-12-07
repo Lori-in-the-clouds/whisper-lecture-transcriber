@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from threading import RLock
 
 from finder_archive import archive_name, archive_root, copy_media, next_file, owned_directory, rename_directory, reserve_directory
 from transcript_export import render_transcript
+from transcript_review import retime_edited_text
 from transcript_timing import timed_cues
 
 
@@ -26,8 +28,9 @@ def write_atomic(path: Path, content: str) -> None:
 
 
 class LectureLibrary:
-    def __init__(self, directory: Path) -> None:
+    def __init__(self, directory: Path, archive_folder: str = "Transcribo") -> None:
         self.directory = directory
+        self.archive_folder = archive_folder
         self.finder_lock = RLock()
 
     @staticmethod
@@ -140,7 +143,7 @@ class LectureLibrary:
             if destination is None:
                 if parent is None:
                     return None
-                root = archive_root(parent)
+                root = archive_root(parent, self.archive_folder)
                 root.mkdir(exist_ok=True)
                 destination = reserve_directory(root, title)
                 try:
@@ -199,7 +202,7 @@ class LectureLibrary:
                 return {**source, "title": entry["title"]}
         live = directory / "live.txt"
         if live.is_file():
-            return {"texts": [live.read_text(encoding="utf-8")], "title": entry["title"], "language": entry["language"]}
+            return {"texts": [live.read_text(encoding="utf-8").strip()], "title": entry["title"], "language": entry["language"]}
         return None
 
     def cues(self, entry: dict) -> list[list[dict]]:
@@ -213,6 +216,52 @@ class LectureLibrary:
         except (OSError, ValueError):
             return []
         return [timed_cues(text, words)] if isinstance(words, list) else []
+
+    def parts(self, entry: dict, source: dict) -> list[dict]:
+        timings = self.cues(entry)
+        languages = source.get("part_languages") or [source["language"]] * len(source["texts"])
+        parts = []
+        for index, raw in enumerate(source["texts"]):
+            text = raw.strip()
+            offset = len(raw) - len(raw.lstrip())
+            cues = []
+            if index < len(timings):
+                for cue in timings[index]:
+                    start, end = cue["from"] - offset, cue["to"] - offset
+                    if 0 <= start < end <= len(text):
+                        cues.append({**cue, "from": start, "to": end})
+            parts.append({"text": text, "cues": cues, "language": languages[index]})
+        return parts
+
+    def edit_transcript(self, entry: dict, changes: list[tuple[int, str, str]]) -> bool:
+        source = self.transcript(entry)
+        if not source:
+            raise ValueError("Transcript not found.")
+        parts = self.parts(entry, source)
+        if any(not 0 <= index < len(parts) for index, _, _ in changes):
+            raise ValueError("Invalid transcript part.")
+        if any(revision != self.review_revision(parts[index]) for index, revision, _ in changes):
+            return False
+        timings = self.cues(entry)
+        timings.extend([] for _ in range(len(parts) - len(timings)))
+        for index, _, replacement in changes:
+            current = parts[index]
+            updated = replacement.strip()
+            timings[index] = retime_edited_text(current["text"], updated, current["cues"])
+            source["texts"][index] = updated
+        self.save_document(entry["id"], source, created_at=entry["created_at"], model=entry["model"], cues=timings)
+        return True
+
+    @staticmethod
+    def review_revision(part: dict) -> str:
+        return hashlib.sha256(json.dumps(part, ensure_ascii=False).encode()).hexdigest()
+
+    def bookmarks(self, entry_id: str) -> list[dict]:
+        record = self._read_json(self.directory / entry_id / "bookmarks.json")
+        return record.get("items", [])
+
+    def save_bookmarks(self, entry_id: str, bookmarks: list[dict]) -> None:
+        write_atomic(self.directory / entry_id / "bookmarks.json", json.dumps({"items": bookmarks}, ensure_ascii=False))
 
     @staticmethod
     def download_stem(title: str) -> str:

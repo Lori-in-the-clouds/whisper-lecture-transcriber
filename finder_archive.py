@@ -7,8 +7,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 
-def archive_root(parent: Path) -> Path:
-    return parent if parent.name.casefold() == "transcribo" else parent / "Transcribo"
+def archive_root(parent: Path, folder_name: str = "Transcribo") -> Path:
+    return parent if parent.name.casefold() == folder_name.casefold() else parent / folder_name
 
 
 def archive_name(title: str) -> str:

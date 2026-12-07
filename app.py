@@ -25,6 +25,7 @@ from lecture_library import LectureLibrary, write_atomic
 from output_naming import transcript_output_stem
 from transcript_export import OUTPUT_MIME_TYPES, render_transcript
 from transcript_timing import timed_cues
+from transcript_review import find_text
 from transcription_service import TranscriptionCancelled, TranscriptionService
 from whisper_models import WHISPER_REPOS, WhisperDownloads
 
@@ -35,6 +36,8 @@ DATA_DIR = Path(os.getenv("TRANSCRIBER_DATA_DIR", BASE_DIR / "data")).resolve()
 UPLOAD_DIR = Path(os.getenv("TRANSCRIBER_UPLOAD_DIR", DATA_DIR / "uploads")).resolve()
 OUTPUT_DIR, PROCESSED_DIR = DATA_DIR / "transcriptions", DATA_DIR / "processed_audio"
 DESKTOP_TOKEN = os.getenv("TRANSCRIBER_DESKTOP_TOKEN")
+DESKTOP_EXECUTABLE = os.getenv("TRANSCRIBER_DESKTOP_EXECUTABLE")
+ARCHIVE_FOLDER = "Transcribo Beta" if os.getenv("TRANSCRIBO_CHANNEL") == "beta" else "Transcribo"
 for directory in (UPLOAD_DIR, PROCESSED_DIR, DATA_DIR if DESKTOP_TOKEN else OUTPUT_DIR):
     directory.mkdir(parents=True, exist_ok=True)
 ALLOWED_EXTENSIONS = {".mp3", ".m4a", ".wav", ".aac", ".flac", ".ogg", ".mp4", ".mov"}
@@ -50,8 +53,8 @@ def model_label(model: str) -> str:
     return model if model == "Nemotron" else f"Whisper {model}"
 
 
-desktop_settings = DesktopSettings(DATA_DIR / "settings.json", set(LANGUAGE_OPTIONS)) if DESKTOP_TOKEN else None
-library = LectureLibrary(DATA_DIR / "lectures") if DESKTOP_TOKEN else None
+desktop_settings = DesktopSettings(DATA_DIR / "settings.json", set(LANGUAGE_OPTIONS), ARCHIVE_FOLDER) if DESKTOP_TOKEN else None
+library = LectureLibrary(DATA_DIR / "lectures", ARCHIVE_FOLDER) if DESKTOP_TOKEN else None
 
 
 def transcript_part_heading() -> str:
@@ -729,6 +732,8 @@ def create_jobs():
             or compute_device not in {"gpu", "cpu"}
             or (preprocessing_workers is not None and preprocessing_workers not in range(1, 5))):
         return jsonify({"error": "Invalid configuration."}), 400
+    if desktop_settings and settings["enabled_models"] is not None and model not in settings["enabled_models"]:
+        return jsonify({"error": "Enable this model in Settings first."}), 409
     if not re.fullmatch(r"[a-zA-Z-]{2,12}|auto", language):
         return jsonify({"error": "Invalid language code."}), 400
     if file_languages and len(file_languages) != len(files):
@@ -872,14 +877,170 @@ def events():
 def library_index():
     if not library:
         return jsonify({"error": "History is available in the macOS app."}), 404
-    return jsonify({"entries": library.entries()})
+    with manager.changed:
+        return jsonify({"entries": library.entries()})
 
 
-@app.route("/api/library/<entry_id>", methods=["GET", "PATCH"])
+def library_entry_busy(entry: dict) -> bool:
+    entry_id = entry["id"]
+    return entry["status"] not in {"completed", "interrupted"} or any(
+        entry_id in (job.id, job.recording_id, job.group_id)
+        and job.status not in {"completed", "failed", "cancelled"}
+        for job in manager.jobs.values()
+    )
+
+
+@app.get("/api/library/search")
+@app.get("/api/library/<entry_id>/search")
+def library_search(entry_id: str | None = None):
+    if not library:
+        return "", 404
+    query = request.args.get("q", "").strip()
+    if not query or len(query) > 160:
+        return jsonify({"matches": [], "truncated": False})
+    with manager.changed:
+        entry = library.entry(entry_id) if entry_id else None
+        if entry_id and not entry:
+            return jsonify({"error": "Lecture not found."}), 404
+        entries = [entry] if entry_id else library.entries()
+    matches = []
+    limit = 1000 if entry_id else 100
+    for entry in entries:
+        base = {"id": entry["id"], "title": entry["title"]}
+        if not entry_id and next(find_text(entry["title"], query), None):
+            matches.append({**base, "part": None, "time": None})
+            if len(matches) > limit:
+                return jsonify({"matches": matches[:limit], "truncated": True})
+        try:
+            source = library.transcript(entry)
+            parts = library.parts(entry, source) if source else []
+        except OSError:
+            continue
+        playable_parts = {item["part"] for item in entry["media"]}
+        for index, part in enumerate(parts):
+            text = part["text"]
+            cues = iter(part["cues"])
+            cue = next(cues, None)
+            for start, end in find_text(text, query):
+                while cue and cue["to"] <= start:
+                    cue = next(cues, None)
+                time = cue["start"] if cue and cue["from"] < end and index in playable_parts else None
+                matches.append({
+                    **base, "part": index, "from": start, "to": end, "time": time,
+                    "before": ("…" if start > 37 else "") + text[max(0, start - 37):start],
+                    "match": text[start:end], "after": text[end:end + 49] + ("…" if end + 49 < len(text) else ""),
+                })
+                if len(matches) > limit:
+                    return jsonify({"matches": matches[:limit], "truncated": True})
+    return jsonify({"matches": matches, "truncated": False})
+
+
+@app.patch("/api/library/<entry_id>/transcript")
+def edit_library_transcript(entry_id: str):
+    if not library:
+        return "", 404
+    payload = request.get_json(silent=True)
+    edited = payload.get("parts") if isinstance(payload, dict) else None
+    if not isinstance(edited, list) or not edited:
+        return jsonify({"error": "Invalid transcript changes."}), 400
+    changes = {}
+    for item in edited:
+        if not isinstance(item, dict):
+            return jsonify({"error": "Invalid transcript changes."}), 400
+        part, revision, text = (item.get(key) for key in ("part", "revision", "text"))
+        if (type(part) is not int or part in changes or not isinstance(revision, str)
+                or not isinstance(text, str) or len(text) > 2_000_000 or re.search(r"[\x00\ud800-\udfff]", text)):
+            return jsonify({"error": "Invalid transcript changes."}), 400
+        changes[part] = (revision, text.replace("\r\n", "\n").replace("\r", "\n"))
+    with manager.changed:
+        entry = library.entry(entry_id)
+        if not entry:
+            return jsonify({"error": "Lecture not found."}), 404
+        if library_entry_busy(entry):
+            return jsonify({"error": "Wait for the recording or transcription to finish."}), 409
+        try:
+            if not library.edit_transcript(entry, [(part, *change) for part, change in changes.items()]):
+                return jsonify({"error": "The transcript changed. Copy your edits before reopening it."}), 409
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        except OSError:
+            return jsonify({"error": "Could not save the transcript."}), 500
+        if entry["finder_available"]:
+            refresh_finder(entry_id, None)
+    return jsonify({"ok": True})
+
+
+@app.route("/api/library/<entry_id>/bookmarks", methods=["POST", "PATCH"])
+def library_bookmarks(entry_id: str):
+    if not library:
+        return "", 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid bookmark."}), 400
+    with manager.changed:
+        entry = library.entry(entry_id)
+        if not entry:
+            return jsonify({"error": "Lecture not found."}), 404
+        bookmarks = library.bookmarks(entry_id)
+        if request.method == "POST":
+            seconds = payload.get("seconds")
+            if (not entry["is_recording"] or entry["status"] not in {"recording", "paused"}
+                    or type(seconds) not in (int, float) or not 0 <= seconds < 1e9):
+                return jsonify({"error": "Invalid bookmark."}), 400
+            if len(bookmarks) >= 500:
+                return jsonify({"error": "This lecture already has 500 bookmarks."}), 409
+            bookmarks.append({"id": uuid.uuid4().hex, "time": seconds, "title": ""})
+        else:
+            selected = next((item for item in bookmarks if item["id"] == payload.get("id")), None)
+            title = payload.get("title")
+            if not selected or not isinstance(title, str) or len(title) > 120 or any(ord(char) < 32 for char in title):
+                return jsonify({"error": "Invalid bookmark."}), 400
+            selected["title"] = title.strip()
+        try:
+            library.save_bookmarks(entry_id, bookmarks)
+        except OSError:
+            return jsonify({"error": "Could not save the bookmark."}), 500
+    return jsonify({"bookmarks": bookmarks})
+
+
+@app.route("/api/library/<entry_id>", methods=["GET", "PATCH", "DELETE"])
 def library_entry(entry_id: str):
+    with manager.changed:
+        return library_entry_locked(entry_id)
+
+
+def library_entry_locked(entry_id: str):
     entry = library.entry(entry_id) if library else None
     if not entry:
         return jsonify({"error": "Lecture not found."}), 404
+    if request.method == "DELETE":
+        if library_entry_busy(entry):
+            return jsonify({"error": "Wait for the recording or transcription to finish."}), 409
+        if not DESKTOP_EXECUTABLE:
+            return jsonify({"error": "Could not move this lecture to the Trash."}), 500
+        with library.finder_lock:
+            try:
+                subprocess.run([DESKTOP_EXECUTABLE, "--trash-history-entry", entry_id], check=True)
+            except (OSError, subprocess.SubprocessError):
+                logger.exception("Could not move history entry %s to Trash", entry_id)
+                return jsonify({"error": "Could not move this lecture to the Trash."}), 500
+        for job in manager.jobs.values():
+            if job.library_id == entry_id:
+                job.library_id = None
+                job.keep_media = False
+            if job.recording_id == entry_id:
+                job.recording_id = None
+        for group, saved in list(manager.group_library_ids.items()):
+            if saved == entry_id:
+                del manager.group_library_ids[group]
+                for job in manager.jobs.values():
+                    if job.group_id == group:
+                        job.keep_media = False
+        for name, saved in list(manager.export_entries.items()):
+            if saved == entry_id:
+                del manager.export_entries[name]
+        manager.changed.notify_all()
+        return jsonify({"ok": True})
     if request.method == "PATCH":
         payload = request.get_json(silent=True)
         try:
@@ -892,12 +1053,10 @@ def library_entry(entry_id: str):
     if source:
         entry["transcript"] = render_transcript(**source, part_heading=transcript_part_heading())
         entry["merged"] = source.get("merged", False)
-        cues = library.cues(entry)
-        entry["parts"] = [
-            {"text": text.strip(), "cues": cues[index] if index < len(cues) else [],
-             "language": (source.get("part_languages") or [source["language"]] * len(source["texts"]))[index]}
-            for index, text in enumerate(source["texts"])
-        ]
+        entry["parts"] = library.parts(entry, source)
+        for part in entry["parts"]:
+            part["revision"] = library.review_revision(part)
+    entry["bookmarks"] = library.bookmarks(entry_id)
     return jsonify(entry)
 
 
@@ -936,6 +1095,9 @@ def library_media(entry_id: str, part: int):
     with manager.changed:
         item = next((item for item in library.media(entry_id) if item["part"] == part), None)
         if request.method == "POST":
+            entry = library.entry(entry_id)
+            if not entry:
+                return jsonify({"error": "Recording not found."}), 404
             document = library.transcript(entry)
             if item or not document or part >= len(document["texts"]):
                 return jsonify({"error": "This media cannot be linked to the transcript."}), 409
@@ -1017,6 +1179,9 @@ def transcribe_recording(entry_id: str):
     model = payload.get("model", "Large")
     if model not in ("Large", "Turbo", "Nemotron"):
         return jsonify({"error": "Select a supported transcription model."}), 400
+    enabled_models = desktop_settings.snapshot()["enabled_models"] if desktop_settings else None
+    if enabled_models is not None and model not in enabled_models:
+        return jsonify({"error": "Enable this model in Settings first."}), 409
     part = payload.get("part", 0)
     language = payload.get("language", entry["language"])
     mode = payload.get("preprocessing_mode", "light")
@@ -1064,6 +1229,9 @@ def save_nemotron_transcript(entry_id: str):
     if not isinstance(text, str) or not text.strip():
         return jsonify({"error": "Nemotron could not find speech in this recording."}), 400
     with manager.changed:
+        entry = library.entry(entry_id)
+        if not entry:
+            return jsonify({"error": "Recording not found."}), 404
         if any(job.recording_id == entry_id and job.status not in {"completed", "failed", "cancelled"}
                for job in manager.jobs.values()):
             return jsonify({"error": "This recording is already being transcribed."}), 409

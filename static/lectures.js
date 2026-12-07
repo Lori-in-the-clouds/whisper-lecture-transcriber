@@ -2,7 +2,9 @@ const lecturePanel = $('#lecturePanel');
 const lectureHistory = $('#lectureHistory');
 const historyDialog = $('#lectureHistoryDialog');
 const titleDialog = $('#lectureTitleDialog');
+const trashDialog = $('#trashLectureDialog');
 const modelToggle = $('#recordingLive');
+let liveRequested = modelToggle.checked;
 const recordingLanguage = $('#recordingLanguage');
 let captureState = { modelReady: false, preparing: false };
 let captureTime = performance.now();
@@ -33,6 +35,7 @@ let queueSignature = '';
 let historyRequest = 0;
 let detailRequest = 0;
 let editingLectureId = null;
+let trashLectureId = null;
 let lectureNotice = '';
 let recordingTimer = null;
 let historySettingsOpen = false;
@@ -104,6 +107,7 @@ async function loadLectureHistory() {
     const { entries } = await requestJson('/api/library');
     if (request !== historyRequest) return;
     historyEntries = entries;
+    window.lectureTools?.refreshHistorySearch();
     showInterfaceMessage($('#lectureHistoryEmpty'), 'No saved recordings yet.');
     if (historyDialog.open && !selectedLectureId && entries.length) {
       selectLecture(entries[0].id);
@@ -145,6 +149,7 @@ function openLectureHistory() {
 }
 
 function closeLectureHistory() {
+  if (window.lectureTools?.canLeave() === false) return;
   closeLectureDownload();
   historySelectionId = selectedLectureId;
   historyDialog.close();
@@ -157,6 +162,7 @@ function closeLectureHistory() {
 
 async function selectLecture(id) {
   if (selectedLectureId !== id) {
+    if (window.lectureTools?.canLeave() === false) return;
     closeLectureDownload();
     selectedLectureId = id;
     lectureDetail = null;
@@ -180,6 +186,7 @@ async function selectLecture(id) {
 
 function renderLecture() {
   const selected = selectedLectureId;
+  window.lectureTools?.select(selected);
   const active = captureState.recording?.id === selected ? captureState.recording : null;
   const summary = historyEntries.find((entry) => entry.id === selected);
   const entry = lectureDetail?.id === selected ? lectureDetail : summary;
@@ -189,10 +196,12 @@ function renderLecture() {
   $('#closeLecture').classList.toggle('is-hidden', inHistory);
   $('#lectureKind').classList.toggle('is-hidden', inHistory);
   if (!selected) {
+    window.lectureTools?.render(null, null, false);
     lecturePlayback.setParts(null, []);
     if (inHistory) {
       $('#lectureTitle').textContent = t('Transcript');
       $('#renameLecture').classList.add('is-hidden');
+      $('#trashLecture').classList.add('is-hidden');
       $('#recordingControls').classList.add('is-hidden');
       $('#lectureFiles').classList.add('is-hidden');
       $('#lectureStatus').textContent = '';
@@ -221,6 +230,9 @@ function renderLecture() {
   const job = reprocessJobs.get(selected);
   const processing = isReprocessing(job);
   const pending = pendingHistoryTranscriptions.has(selected);
+  const canTrash = inHistory && ['completed', 'interrupted'].includes(entry?.status) && !active;
+  $('#trashLecture').classList.toggle('is-hidden', !canTrash);
+  $('#trashLecture').disabled = processing || pending || captureState.savedTranscription?.id === selected;
   const detail = lectureDetail?.id === selected ? lectureDetail : null;
   const parts = detail?.parts || (detail?.transcript ? [{ text: detail.transcript, cues: [] }] : []);
   const media = entry?.media || (entry?.has_audio ? [{ part: 0, kind: 'audio' }] : []);
@@ -272,11 +284,11 @@ function renderLecture() {
     parts.forEach(({ text: partText, cues }, index) => {
       const section = article.children[index];
       section.firstElementChild.textContent = t('Part {number}', { number: index + 1 });
-      lecturePlayback.bindText(section.lastElementChild, index, partText, cues);
+      lecturePlayback.bindText(section.lastElementChild, index, partText, cues, window.lectureTools?.highlights(index));
     });
   } else {
     delete article.dataset.layout;
-    lecturePlayback.bindText(article, 0, active ? text : parts[0]?.text ?? text, parts[0]?.cues);
+    lecturePlayback.bindText(article, 0, active ? text : parts[0]?.text ?? text, parts[0]?.cues, window.lectureTools?.highlights(0));
   }
   lecturePlayback.highlight();
   article.classList.toggle('is-hidden', !text);
@@ -294,6 +306,7 @@ function renderLecture() {
     || (!pending && job?.status === 'failed' ? statusText(job) : '')
     || (liveError ? interfaceError(liveError, 'Live transcription could not continue.') : '')
     || t(modelNames[entry?.model] || entry?.model);
+  window.lectureTools?.render(detail, active, Boolean(processing || pending || captureState.savedTranscription?.id === selected));
 }
 
 function lectureDownloadOpen() {
@@ -405,7 +418,9 @@ function renderRecordingControls() {
   $('#startRecording').classList.toggle('record-button-active', capture?.status === 'recording');
   $('#recordButtonLabel').textContent = t(capture ? (capture.status === 'paused' ? 'Recording paused' : 'Recording') : 'Record');
   $('#startRecording').disabled = recordingActionPending || Boolean(state.savedTranscription || (state.importing && modelToggle.checked && state.modelReady));
-  modelToggle.disabled = !state.modelReady || Boolean(capture);
+  const liveReady = modelEnabled('Nemotron') && state.modelReady;
+  modelToggle.checked = capture ? Boolean(capture.live) : Boolean(liveReady && liveRequested);
+  modelToggle.disabled = !liveReady || Boolean(capture);
   if (state.recordingLanguages?.length && recordingLanguage.options.length === 1) {
     recordingLanguage.replaceChildren(...state.recordingLanguages.map(({ label, code }) => new Option(t(label), code)));
   }
@@ -417,13 +432,13 @@ function renderRecordingControls() {
   recordingLanguage.disabled = Boolean(capture) || recordingActionPending;
   const downloading = Number.isInteger(state.downloadProgress);
   const prepare = $('#prepareRecordingModel');
-  prepare.classList.toggle('is-hidden', (state.modelLoaded && !state.preparing) || (state.modelReady && !modelToggle.checked));
+  prepare.classList.toggle('is-hidden', liveReady && ((state.modelLoaded && !state.preparing) || !modelToggle.checked));
   prepare.disabled = state.preparing || Boolean(capture || state.savedTranscription || state.importing);
   prepare.textContent = t(downloading ? 'Downloading…' : state.preparing ? 'Loading…'
-    : state.modelReady ? 'Load live model' : 'Manage models…');
-  prepare.title = t(state.modelReady ? 'Load the saved model before recording' : 'Manage models…');
+    : liveReady ? 'Load live model' : 'Manage models…');
+  prepare.title = t(liveReady ? 'Load the saved model before recording' : 'Manage models…');
   const modelStatus = downloading ? t('Downloading the live model · {percent}%', { percent: state.downloadProgress })
-    : t(state.preparing ? 'Loading the saved model. You can start recording.' : state.modelLoaded ? 'Live model ready.' : '');
+    : t(state.preparing ? 'Loading the saved model. You can start recording.' : liveReady && state.modelLoaded ? 'Live model ready.' : '');
   if ($('#liveModelStatus').textContent !== modelStatus) $('#liveModelStatus').textContent = modelStatus;
 }
 
@@ -497,7 +512,7 @@ $('#closeLecture').onclick = showQueuePreview;
 $('#pauseRecording').onclick = () => recordAction(captureState.recording?.status === 'paused' ? 'resumeRecording' : 'pauseRecording');
 $('#stopRecording').onclick = () => recordAction('stopRecording');
 $('#prepareRecordingModel').onclick = async () => {
-  if (!captureState.modelReady) {
+  if (!captureState.modelReady || !modelEnabled('Nemotron')) {
     showModelManager();
     return;
   }
@@ -519,6 +534,37 @@ $('#renameLecture').onclick = () => {
   showInterfaceMessage($('#lectureTitleError'), '');
   titleDialog.showModal();
   $('#lectureTitleInput').select();
+};
+
+$('#trashLecture').onclick = () => {
+  if (window.lectureTools?.canLeave() === false) return;
+  trashLectureId = selectedLectureId;
+  $('#trashLectureTitle').textContent = $('#lectureTitle').textContent;
+  showInterfaceMessage($('#trashLectureError'), '');
+  trashDialog.showModal();
+};
+$('#cancelTrashLecture').onclick = () => trashDialog.close();
+trashDialog.addEventListener('cancel', (event) => {
+  if ($('#confirmTrashLecture').disabled) event.preventDefault();
+});
+$('#confirmTrashLecture').onclick = async () => {
+  const id = trashLectureId;
+  if (!id) return;
+  $('#confirmTrashLecture').disabled = $('#cancelTrashLecture').disabled = true;
+  showInterfaceMessage($('#trashLectureError'), '');
+  try {
+    await requestJson(lectureUrl(id), { method: 'DELETE' });
+    if (historySelectionId === id) historySelectionId = null;
+    if (workspaceLectureId === id) workspaceLectureId = null;
+    historyEntries = historyEntries.filter((entry) => entry.id !== id);
+    if (selectedLectureId === id) clearLectureSelection();
+    trashDialog.close();
+    await loadLectureHistory();
+  } catch (error) {
+    showInterfaceMessage($('#trashLectureError'), error.message);
+  } finally {
+    $('#confirmTrashLecture').disabled = $('#cancelTrashLecture').disabled = false;
+  }
 };
 $('#cancelLectureTitle').onclick = () => titleDialog.close();
 $('#lectureTitleForm').onsubmit = async (event) => {
@@ -549,6 +595,7 @@ $('#lectureTitleForm').onsubmit = async (event) => {
 
 lectureModel.onchange = renderLecture;
 $('#showTranscriptSettings').onclick = () => {
+  if (window.lectureTools?.canLeave() === false) return;
   historySettingsOpen = !historySettingsOpen;
   renderLecture();
   if (historySettingsOpen) lectureModel.focus();
@@ -561,6 +608,7 @@ $('#lecturePreprocessing').onchange = () => {
 };
 transcriptSettings.onsubmit = async (event) => {
   event.preventDefault();
+  if (window.lectureTools?.canLeave() === false) return;
   const id = selectedLectureId;
   if (!id || !lectureModel.value || pendingHistoryTranscriptions.has(id)) return;
   const settings = {
@@ -642,7 +690,11 @@ window.addEventListener('transcribo:queue', ({ detail }) => {
   if (selectedLectureId) renderLecture();
 });
 window.addEventListener('transcribo:recording', ({ detail }) => receiveRecordingState(detail));
-window.addEventListener('transcribo:models', renderLecture);
+window.addEventListener('transcribo:models', () => {
+  renderRecordingControls();
+  renderLecture();
+  updateLiveModelPreference();
+});
 window.addEventListener('transcribo:interface-language', () => {
   renderRecordingControls();
   renderHistory();
@@ -650,11 +702,14 @@ window.addEventListener('transcribo:interface-language', () => {
   if (selectedLectureId && lectureDetail?.merged) selectLecture(selectedLectureId);
 });
 function updateLiveModelPreference() {
-  desktopCall('setLiveEnabled', modelToggle.checked ? 'on' : 'off').then(receiveRecordingState).catch((error) => {
+  desktopCall('setLiveEnabled', liveRequested && modelEnabled('Nemotron') ? 'on' : 'off').then(receiveRecordingState).catch((error) => {
     showInterfaceMessage($('#recordingNotice'), error.message || String(error));
   });
 }
-modelToggle.onchange = updateLiveModelPreference;
+modelToggle.onchange = () => {
+  liveRequested = modelToggle.checked;
+  updateLiveModelPreference();
+};
 recordingLanguage.onchange = () => recordAction('setRecordingLanguage', recordingLanguage.value);
 updateLiveModelPreference();
 loadLectureHistory();
