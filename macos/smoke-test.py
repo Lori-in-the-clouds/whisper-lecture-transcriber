@@ -42,13 +42,18 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
     assert b'id="lectureProgressBar"' in page and b'id="queuePlayback"' in page
     assert b'id="lectureDownloadMenu"' in page and b"Follow playback" not in page
     assert b'topbar-rounded' in page
+    assert page.count(b'role="tabpanel"') == 5
+    for control in ("tab-general", "tab-appearance", "tab-archive", "tab-advanced", "tab-about",
+                    "automaticUpdates", "checkForUpdates", "showReleaseNotes", "releaseHighlights"):
+        assert page.count(f'id="{control}"'.encode()) == 1, control
+    assert request("/static/app-icon.png").startswith(b"\x89PNG")
     for control in ("toggleLectureHistorySidebar", "lecturePartNavigator", "lectureSpeakerButton",
                     "previewSpeakers", "liveSpeakers", "fileSpeakers", "quickLive"):
         assert f'id="{control}"'.encode() in page, control
     for control in ("historySearch", "toggleLectureSearch", "toggleLectureEdit", "markRecording"):
         assert f'id="{control}"'.encode() in page
     for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js",
-                 "/static/i18n.js", "/static/models.js", "/static/media.js", "/static/lecture-tools.js"):
+                 "/static/i18n.js", "/static/models.js", "/static/settings.css", "/static/updates.js", "/static/media.js", "/static/lecture-tools.js"):
         assert request(path)
     assert json.loads(request("/api/library")) == {"entries": []}
     assert json.loads(request("/api/library/search?q=lecture")) == {"matches": [], "truncated": False}

@@ -1,0 +1,150 @@
+{% macro caption(message) -%}
+  <span data-i18n="{{ message }}">{{ tr(message) }}</span>
+{%- endmacro %}
+{% macro icon(path) -%}
+  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"
+       stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+{% set pages = [
+  ("general", "General", "M4 6h7m4 0h5M4 12h2m4 0h10M4 18h10m4 0h2M11 6a2 2 0 1 0 4 0 2 2 0 1 0-4 0M6 12a2 2 0 1 0 4 0 2 2 0 1 0-4 0M14 18a2 2 0 1 0 4 0 2 2 0 1 0-4 0"),
+  ("appearance", "Appearance", "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18v18m3-16v14m3-12v10"),
+  ("archive", "Archive", "M3 19V5a1 1 0 0 1 1-1h5l2 3h9a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1ZM3 10h18"),
+  ("advanced", "Advanced", "M8 5h8a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H8a3 3 0 0 1-3-3V8a3 3 0 0 1 3-3ZM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3"),
+  ("about", "About", "M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM11 11h1v5m-1 0h3m-2-9v.4")
+] %}
+<dialog class="desktop-dialog" id="desktopSettings" aria-labelledby="desktopSettingsHeading">
+  <aside class="settings-sidebar">
+    <h2 id="desktopSettingsHeading" data-i18n="Settings">{{ tr("Settings") }}</h2>
+    <div role="tablist" aria-orientation="vertical" aria-labelledby="desktopSettingsHeading">
+      {% for page, title, path in pages %}
+      <button type="button" id="tab-{{ page }}" role="tab" data-page="{{ page }}"
+              aria-controls="{{ 'modelManager' if page == 'advanced' else 'page-' + page }}"
+              aria-selected="{{ 'true' if loop.first else 'false' }}" tabindex="{{ 0 if loop.first else -1 }}"
+              title="{{ tr(title) }}" data-i18n-title="{{ title }}">
+        {{ icon(path) }}{{ caption(title) }}
+      </button>
+      {% endfor %}
+    </div>
+  </aside>
+  <div class="settings-main">
+    <header class="settings-header">
+      <h2 id="settingsPageTitle"></h2>
+      <button type="button" id="closeSettings" data-i18n-aria-label="Close settings" aria-label="{{ tr('Close settings') }}">
+        {{ icon("M6 6l12 12M18 6 6 18") }}
+      </button>
+    </header>
+    <p id="settingsError" role="status" class="form-error"></p>
+    <div class="settings-content">
+      <section id="page-general" role="tabpanel" aria-labelledby="tab-general">
+        <h3>{{ caption("Languages") }}</h3>
+        <div class="prefs-card">
+          <label class="pref-row">
+            {{ caption("App language") }}
+            <select id="settingsInterfaceLanguage">
+              <option value="en" data-i18n="English">{{ tr("English") }}</option>
+              <option value="it" data-i18n="Italian">{{ tr("Italian") }}</option>
+            </select>
+          </label>
+          <label class="pref-row">
+            <span>{{ caption("Default transcription language") }}
+              <small>{{ caption("Used for new audio and video files. You can change it for each file.") }}</small>
+            </span>
+            <select id="settingsLanguage">
+              {% for code, label in language_options.items() %}<option value="{{ code }}" data-i18n="{{ label }}">{{ tr(label) }}</option>{% endfor %}
+            </select>
+          </label>
+        </div>
+        <h3>{{ caption("Initial setup") }}</h3>
+        <div class="prefs-card">
+          <div class="pref-row">
+            <span>{{ caption("Review microphone access, the archive folder and your models.") }}</span>
+            <button type="button" id="reopenSetup" class="settings-button">{{ caption("Run setup again…") }}</button>
+          </div>
+        </div>
+      </section>
+      <section id="page-appearance" role="tabpanel" aria-labelledby="tab-appearance" hidden>
+        <fieldset id="settingsTheme">
+          <legend>{{ caption("Theme") }}</legend>
+          <div class="theme-options">
+            {% for value, name in [("light", "Light"), ("dark", "Dark"), ("system", "System")] %}
+            <label>
+              <input type="radio" name="theme" value="{{ value }}">
+              <span class="theme-preview {{ value }}" aria-hidden="true">
+                <i class="theme-window"></i>
+                {% if value == "system" %}<i class="theme-window"></i>{% endif %}
+              </span>
+              <span class="theme-label">{{ caption(name) }}{{ icon("M5 12l5 5L19 7") }}</span>
+            </label>
+            {% endfor %}
+          </div>
+          <p>{{ caption("System follows your Mac when it switches between light and dark.") }}</p>
+        </fieldset>
+      </section>
+      <section id="page-archive" role="tabpanel" aria-labelledby="tab-archive" hidden>
+        {% for heading, name, path, description, show in [
+          ("Archive in Finder", "outputFolderLabel", "outputFolderPath", "Each lesson gets its own folder with the transcript and any saved audio or video.", "showFolder"),
+          ("History storage", "historyStorageLabel", "historyStoragePath", "Transcribo keeps your History here, separate from the copies in Finder.", "showHistoryStorage")
+        ] %}
+        <div {% if loop.last %}id="historyStorage" class="is-hidden"{% endif %}>
+          <h3 id="{{ name }}">{{ caption(heading) }}</h3>
+          <div class="prefs-card folder-card">
+            <p>{{ caption(description) }}</p>
+            <div class="pref-path">{{ icon(pages[2][2]) }}<span id="{{ path }}" aria-labelledby="{{ name }}"></span></div>
+            <div class="settings-actions">
+              {% if loop.first %}
+              <button type="button" id="chooseFolder" class="settings-button">{{ tr("Choose Folder…") }}</button>
+              <button type="button" id="useDocumentsFolder" class="settings-button">{{ caption("Use Documents") }}</button>
+              {% endif %}
+              <button type="button" id="{{ show }}" class="settings-button">{{ caption("Show in Finder") }}</button>
+            </div>
+          </div>
+        </div>
+        {% endfor %}
+      </section>
+      <section id="modelManager" role="tabpanel" aria-labelledby="tab-advanced" hidden>
+        {% include "settings-models.html" %}
+      </section>
+      <section id="page-about" role="tabpanel" aria-labelledby="tab-about" hidden>
+        <div class="prefs-card about-hero">
+          <img width="84" height="84" src="{{ url_for('static', filename='app-icon.png') }}" alt="">
+          <h3>Transcribo <span class="beta-label" hidden>Beta</span></h3>
+          <span id="desktopVersion"></span>
+          <p>{{ caption("Turn lectures, conversations and videos into text on your Mac. Once your models are downloaded, you can work offline.") }}</p>
+          <div class="settings-actions">
+            <button type="button" class="settings-button" id="reviewIntro">{{ caption("Review introduction") }}</button>
+            <button type="button" class="settings-button" id="toggleHighlights" aria-expanded="false" aria-controls="releaseHighlights">{{ caption("What’s new") }}</button>
+            <button type="button" class="text-button" id="viewGitHub">{{ caption("View on GitHub") }}{{ icon("M6 18 18 6M7 6h11v11") }}</button>
+          </div>
+          <small>© 2026 Transcribo</small>
+        </div>
+        <section id="releaseHighlights" class="prefs-card" hidden>
+          <h3>{{ caption("What’s new") }}</h3>
+          <ul>
+            <li>{{ caption("Find languages, appearance, storage and models in separate settings pages.") }}</li>
+            <li>{{ caption("Preview a theme before you apply it, or follow your Mac’s appearance.") }}</li>
+            <li>{{ caption("Check for updates and choose when to see these notes.") }}</li>
+          </ul>
+        </section>
+        <h3>{{ caption("Updates") }}</h3>
+        <div class="prefs-card update-card">
+          <label class="pref-row">
+            <span>{{ caption("Automatically check for updates") }}<small>{{ caption("You decide when to install an update.") }}</small></span>
+            <input id="automaticUpdates" class="pref-switch" type="checkbox" role="switch" disabled>
+          </label>
+          <div class="pref-row">{{ caption("Update channel") }}<strong id="updateChannel"></strong></div>
+          <label class="pref-row">
+            {{ caption("Show what’s new after an update") }}
+            <input id="showReleaseNotes" class="pref-switch" type="checkbox" role="switch" disabled>
+          </label>
+          <div class="pref-row update-check">
+            <div role="status">
+              <span id="updateStatus"></span>
+              <small id="lastCheck"></small>
+            </div>
+            <button type="button" class="settings-button" id="checkForUpdates" disabled>{{ tr("Check now") }}</button>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+</dialog>

@@ -32,7 +32,8 @@
   <title>Transcribo</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='polish.css') }}">
-  {% if preferences %}<link rel="stylesheet" href="{{ url_for('static', filename='desktop.css') }}">{% endif %}
+  {% if preferences %}<link rel="stylesheet" href="{{ url_for('static', filename='desktop.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='settings.css') }}">{% endif %}
 </head>
 <body>
   <main class="app-shell">
@@ -310,7 +311,7 @@
         </div>
       {% endcall %}
       {% call guide_card("💬", "See the words while you record", [
-        "Before your first lesson, connect to the internet and download Nemotron from Settings → Manage models. You can use it offline after the download.",
+        "Before your first lesson, connect to the internet and download Nemotron from Settings → Advanced. You can use it offline after the download.",
         "Turn on Live transcript and choose the Spoken language. Click Record to see the text appear on the left.",
         "If the model is still loading when you start, Transcribo can record the audio while it gets ready."
       ]) %}
@@ -322,11 +323,11 @@
       {% endcall %}
       {% if file_speakers %}
       {{ guide_card("👥", "See who is speaking", [
-        "Transcribo uses two different models to tell voices apart. You can download each one in Settings → Manage models.",
+        "Transcribo uses two different models to tell voices apart. You can download each one in Settings → Advanced.",
         "Under Live transcript, turn on Distinguish speakers. The live recording model gives each voice a color and a label, such as Speaker 1. Words may appear before the label.",
         "For audio and video, turn on Distinguish speakers before adding files to the queue. Transcribo uses the file analysis model.",
         "In History, choose Rename speakers to give each person a name. Reanalyze speakers uses the file analysis model, even for a live recording.",
-        "For quicker live text, open Settings → Manage models and enable Faster text. Standard mode is a good choice on battery."
+        "For quicker live text, open Settings → Advanced and enable Faster text. Standard mode is a good choice on battery."
       ]) }}
       {% endif %}
       {% call guide_card("📂", "Transcribe audio you already have", [
@@ -356,7 +357,7 @@
         "Click the pencil next to the magnifying glass to edit the transcript directly. Click Save when you are done."
       ]) }}
       {{ guide_card("⚙️", "Set up Transcribo", [
-        "Open Settings with the gear and choose the archive location. Transcribo puts each lesson in its own folder. Use Show in Finder to open it.",
+        "Open Settings → Archive to choose where to save your transcripts. Transcribo puts each lesson in its own folder. Use Show in Finder to open it.",
         "Use App language for the menus and Appearance for the light or dark theme. Use Spoken language in the Live transcript card for the audio."
       ]) }}
       {{ guide_card("💡", "Before class", [
@@ -444,109 +445,7 @@
       <button type="button" class="settings-button setup-primary" id="chooseSetupModels" data-i18n="Choose models" disabled>{{ tr("Choose models") }}</button>
     </div>
   </dialog>
-  <dialog class="desktop-dialog setup-dialog" id="modelManager" aria-labelledby="modelManagerHeading">
-    <h2 id="modelManagerHeading" data-i18n="Transcription models">{{ tr("Transcription models") }}</h2>
-    <p data-i18n="Choose which models to use. The app downloads any selected models that are missing.">{{ tr("Choose which models to use. The app downloads any selected models that are missing.") }}</p>
-    <div class="model-manager-list">
-      {% for id, name, description in [
-        ("Large", "Whisper Large (Accurate)", "Best for accuracy on saved audio."),
-        ("Turbo", "Whisper Turbo (Fast)", "Faster transcription of saved audio."),
-        ("Nemotron", "Nemotron (Real-time)", "Live transcription and saved audio on Apple Silicon.")
-      ] %}
-      <label class="model-manager-row" data-model="{{ id }}" data-model-label="{{ name }}">
-        <input type="checkbox" disabled aria-labelledby="modelName{{ id }}" aria-describedby="modelDescription{{ id }}">
-        <span class="model-manager-copy">
-          <strong id="modelName{{ id }}" data-i18n="{{ name }}">{{ tr(name) }}</strong>
-          <small id="modelDescription{{ id }}" data-i18n="{{ description }}">{{ tr(description) }}</small>
-        </span>
-        <span class="model-manager-status" role="status"></span>
-      </label>
-      {% endfor %}
-    </div>
-    {% if file_speakers %}
-    <section class="voice-models" aria-labelledby="voiceModelsHeading">
-      <h3 id="voiceModelsHeading" data-i18n="Speaker detection models">{{ tr("Speaker detection models") }}</h3>
-      <p data-i18n="Transcribo automatically chooses between two different models. You can download each one separately for offline use.">{{ tr("Transcribo automatically chooses between two different models. You can download each one separately for offline use.") }}</p>
-      <div class="voice-model-list">
-        {% for profile, name, description in [
-          ("Low", "Live recording model", "Shows who is speaking as you record with the microphone."),
-          ("Fast32", "File analysis model", "Distinguishes voices in audio files, videos and recordings in History.")
-        ] %}
-        <div class="voice-model-row" data-speaker-profile="{{ profile }}">
-          <svg class="voice-model-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            {% if profile == "Low" %}
-            <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6"/>
-            {% else %}
-            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 14v2m4-5v8m4-6v4"/>
-            {% endif %}
-          </svg>
-          <span class="model-manager-copy">
-            <strong id="voiceModelName{{ loop.index }}" data-i18n="{{ name }}">{{ tr(name) }}</strong>
-            <small data-i18n="{{ description }}">{{ tr(description) }}</small>
-          </span>
-          <button type="button" class="settings-button" disabled id="downloadVoiceModel{{ loop.index }}"
-                  aria-labelledby="downloadVoiceModel{{ loop.index }} voiceModelName{{ loop.index }}"></button>
-          <span class="model-manager-status is-hidden" role="status"></span>
-        </div>
-        {% endfor %}
-      </div>
-    </section>
-    <section class="voice-models" id="quickLiveOptions">
-      <h3 data-i18n="Live transcription speed">{{ tr("Live transcription speed") }}</h3>
-      <div class="voice-model-row">
-        <span class="model-manager-copy"><strong data-i18n="Faster text · 560 ms">{{ tr("Faster text · 560 ms") }}</strong>
-          <small id="quickLiveHint" data-i18n="Checks for new words every 560 ms instead of 1,120 ms. May use more battery and miss punctuation.">{{ tr("Checks for new words every 560 ms instead of 1,120 ms. May use more battery and miss punctuation.") }}</small></span>
-        <button type="button" id="quickLive" class="settings-button" aria-describedby="quickLiveHint" disabled></button>
-      </div>
-    </section>
-    {% endif %}
-    <p id="modelManagerError" class="form-error" role="status"></p>
-    <div class="settings-actions setup-footer">
-      <button type="button" class="settings-button" id="cancelModelSetup" data-i18n="Cancel">{{ tr("Cancel") }}</button>
-      <button type="button" class="settings-button setup-primary" id="finishModelSetup" data-i18n="Use selected models">{{ tr("Use selected models") }}</button>
-    </div>
-  </dialog>
-  <dialog class="desktop-dialog" id="desktopSettings" aria-labelledby="desktopSettingsHeading">
-    <header>
-      <h2 id="desktopSettingsHeading" data-i18n="Settings">{{ tr("Settings") }}</h2>
-      <form method="dialog"><button class="settings-button" data-i18n="Done">{{ tr("Done") }}</button></form>
-    </header>
-    <div class="settings-section">
-      <label id="outputFolderLabel" data-i18n="Archive in Finder">{{ tr("Archive in Finder") }}</label>
-      <p class="archive-description" data-i18n="Each lesson gets its own folder with the transcript and any saved audio or video.">{{ tr("Each lesson gets its own folder with the transcript and any saved audio or video.") }}</p>
-      <p id="outputFolderPath" aria-labelledby="outputFolderLabel"></p>
-      <div class="settings-actions">
-        <button type="button" id="chooseFolder" class="settings-button" data-i18n="Choose Folder…">{{ tr("Choose Folder…") }}</button>
-        <button type="button" id="useDocumentsFolder" class="settings-button" data-i18n="Use Documents">{{ tr("Use Documents") }}</button>
-        <button type="button" id="showFolder" class="settings-button is-hidden" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
-      </div>
-    </div>
-    <div class="settings-section settings-selects">
-      <label class="field settings-interface-language"><span data-i18n="App language">{{ tr("App language") }}</span><select id="settingsInterfaceLanguage">
-        <option value="en" data-i18n="English">{{ tr("English") }}</option><option value="it" data-i18n="Italian">{{ tr("Italian") }}</option>
-      </select></label>
-      <label class="field"><span data-i18n="Default transcription language">{{ tr("Default transcription language") }}</span><select id="settingsLanguage">
-        {% for code, label in language_options.items() %}<option value="{{ code }}" data-i18n="{{ label }}">{{ tr(label) }}</option>{% endfor %}
-      </select></label>
-      <label class="field"><span data-i18n="Appearance">{{ tr("Appearance") }}</span><select id="settingsTheme">
-        <option value="system" data-i18n="System">{{ tr("System") }}</option><option value="light" data-i18n="Light">{{ tr("Light") }}</option><option value="dark" data-i18n="Dark">{{ tr("Dark") }}</option>
-      </select></label>
-    </div>
-    <div class="settings-section">
-      <button type="button" id="settingsManageModels" class="settings-button" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>
-      <button type="button" id="reopenSetup" class="settings-button" data-i18n="Run setup again…">{{ tr("Run setup again…") }}</button>
-    </div>
-    <div class="settings-section is-hidden" id="historyStorage">
-      <label id="historyStorageLabel" data-i18n="History storage">{{ tr("History storage") }}</label>
-      <p id="historyStoragePath" aria-labelledby="historyStorageLabel"></p>
-      <button type="button" id="showHistoryStorage" class="settings-button" data-i18n="Show in Finder">{{ tr("Show in Finder") }}</button>
-    </div>
-    <div class="settings-section">
-      <button type="button" id="checkForUpdates" class="settings-button" data-i18n="Check for Updates…">{{ tr("Check for Updates…") }}</button>
-      <span id="desktopVersion"></span>
-    </div>
-    <p id="settingsError" role="status" class="form-error"></p>
-  </dialog>
+  {% include "settings.html" %}
   <dialog class="desktop-dialog" id="lectureTitleDialog" aria-labelledby="lectureTitleHeading">
     <form id="lectureTitleForm" novalidate>
       <h2 id="lectureTitleHeading" data-i18n="Edit title">{{ tr("Edit title") }}</h2>
@@ -567,6 +466,7 @@
   {% if preferences %}
   <script src="{{ url_for('static', filename='desktop.js') }}"></script>
   <script src="{{ url_for('static', filename='models.js') }}"></script>
+  <script src="{{ url_for('static', filename='updates.js') }}"></script>
   <script src="{{ url_for('static', filename='lectures.js') }}"></script>
   <script src="{{ url_for('static', filename='lecture-tools.js') }}"></script>
   {% endif %}

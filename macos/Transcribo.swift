@@ -23,9 +23,12 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     private var nemotronWorker: Task<Void, Never>?
     private var recorder: RecordingController?
     private var downloads: [ObjectIdentifier: (temporary: URL, destination: URL)] = [:]
-    private let updaterController = SPUStandardUpdaterController(
-        startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil
-    )
+    private lazy var updates: AppUpdates = {
+        let updates = AppUpdates(version: version, beta: Self.isBeta)
+        updates.recording = { [weak self] in self?.recorder?.isActive == true }
+        updates.onChange = { [weak self] in self?.publishUpdates() }
+        return updates
+    }()
     private var quitting = false
     private var interfaceLanguage = "en"
     private lazy var italianStrings: [String: String] = {
@@ -135,7 +138,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         if Bundle.main.bundleURL.pathExtension == "app" {
-            updaterController.startUpdater()
+            updates.controller.startUpdater()
         }
         do {
             try startBackend()
@@ -270,7 +273,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             action: #selector(SPUStandardUpdaterController.checkForUpdates(_:)),
             keyEquivalent: ""
         )
-        updates.target = updaterController
+        updates.target = self.updates.controller
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: tr("Quit Transcribo"), action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
@@ -294,6 +297,14 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     private func isBackendURL(_ url: URL?) -> Bool {
         guard let url, let serverURL else { return false }
         return url.scheme == serverURL.scheme && url.host == serverURL.host && url.port == serverURL.port
+    }
+
+    private func publishUpdates() {
+        guard isBackendURL(webView?.url) else { return }
+        webView.callAsyncJavaScript(
+            "window.dispatchEvent(new CustomEvent('transcribo:updates', { detail: state }));",
+            arguments: ["state": updates.snapshot], in: nil, in: .page, completionHandler: nil
+        )
     }
 
     private func publishRecordingState() {
@@ -585,9 +596,31 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     replyHandler(nil, error.localizedDescription)
                 }
             }
-        case "checkForUpdates":
-            updaterController.checkForUpdates(nil)
-            replyHandler(NSNull(), nil)
+        case "updateState":
+            replyHandler(updates.snapshot, nil)
+        case "setAutomaticUpdates", "setReleaseNotes":
+            guard value == "on" || value == "off" else {
+                replyHandler(nil, "Invalid settings.")
+                return
+            }
+            if action == "setAutomaticUpdates" {
+                updates.setAutomatic(value == "on")
+            } else {
+                updates.setHighlights(value == "on")
+            }
+            replyHandler(updates.snapshot, nil)
+        case "checkForUpdates", "reviewUpdate":
+            updates.check(install: action == "reviewUpdate")
+            replyHandler(updates.snapshot, nil)
+        case "showReleaseNotesOnLaunch":
+            replyHandler(updates.shouldShowHighlights(configured: value == "configured"), nil)
+        case "openGitHub":
+            let url = URL(string: "https://github.com/Lori-in-the-clouds/whisper-lecture-transcriber")!
+            if NSWorkspace.shared.open(url) {
+                replyHandler(NSNull(), nil)
+            } else {
+                replyHandler(nil, "Could not open GitHub.")
+            }
         default:
             replyHandler(nil, "Unknown request.")
         }

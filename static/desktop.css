@@ -124,19 +124,9 @@
   padding-inline: 11px;
 }
 .desktop-dialog .field :is(select, input):focus { border-color: var(--blue); }
-#desktopSettings header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-#desktopSettings h2 { margin: 0; font-size: 19px; }
 .settings-section { padding: 14px 0; border-top: 1px solid var(--line); margin-top: 14px; }
 .settings-section + .settings-section { margin-top: 0; }
 .settings-section > label { font-weight: 600; font-size: 13px; }
-.settings-selects { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-.settings-interface-language { grid-column: 1 / -1; }
 #guideDialog { width: min(790px, calc(100vw - 32px)); max-width: none; padding: 0; scrollbar-color: var(--muted) transparent; }
 .guide-header {
   position: sticky;
@@ -222,7 +212,6 @@
   font-weight: 600;
 }
 .setup-primary:hover:not(:disabled) { background: #0759ad; }
-#modelManager:has(.voice-models) { width: min(568px, calc(100vw - 32px)); max-height: calc(100vh - 40px); overflow-y: auto; }
 .voice-models { margin-top: 17px; }
 .voice-models p { margin: 4px 0 9px; line-height: 1.4; }
 .voice-model-list, #quickLiveOptions .voice-model-row {
@@ -259,9 +248,6 @@
 .model-manager-status { text-align: end; }
 .model-manager-row[data-status="ready"] .model-manager-status { color: var(--blue); }
 .model-manager-row[data-status="failed"] .model-manager-status { color: var(--danger); }
-#outputFolderPath { margin: 5px 0 10px; overflow-wrap: anywhere; color: var(--muted); font-size: 12px; }
-.archive-description { margin: 4px 0; color: var(--muted); font-size: 12px; }
-#desktopVersion { margin-left: 8px; color: var(--muted); font-size: 12px; }
 #settingsError { margin: 0; }
 #settingsError:empty { display: none; }
 

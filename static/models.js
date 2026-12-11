@@ -98,7 +98,7 @@ function renderModelManager() {
     if (status.textContent !== message) status.textContent = message;
     if (state === 'ready') {
       if (modelEnabled(model)) ready.push([model, modelLabel]);
-      if (modelManager.open && adoptReadyModels && !initialReady.has(model)) {
+      if (desktopDialog.dataset.modelsPrepared && adoptReadyModels && !initialReady.has(model)) {
         checkbox.checked = true;
         initialReady.add(model);
       }
@@ -111,6 +111,8 @@ function renderModelManager() {
   finishModels.textContent = t(modelDownloadRunning ? 'Downloading…' :
     selected.length ? 'Use selected models' : 'Continue without models');
   $('#cancelModelSetup').disabled = modelDownloadRunning;
+  $('#closeSettings').disabled = modelDownloadRunning;
+  for (const tab of settingsTabs) tab.disabled = modelDownloadRunning;
   const signature = ready.map(([model]) => model).join(',');
   if (signature !== readyModelSignature) {
     readyModelSignature = signature;
@@ -144,7 +146,7 @@ function receiveNativeModel(state) {
     nativeModelState.downloadProgress !== state.downloadProgress;
   nativeModelState = state;
   if (changed) renderModelManager();
-  else if (modelManager.open) renderVoiceModels();
+  else if (desktopDialog.open && !modelManager.hidden) renderVoiceModels();
 }
 
 async function refreshWhisperModels(options) {
@@ -167,14 +169,18 @@ function watchWhisperDownloads() {
 }
 
 function showModelManager() {
-  if (!modelManager.open) {
+  showDesktopSettings('advanced');
+}
+
+function prepareModelManager() {
+  if (!desktopDialog.dataset.modelsPrepared) {
+    desktopDialog.dataset.modelsPrepared = 'true';
     initialReady.clear();
     adoptReadyModels = desktopPreferences.setup_complete && !Array.isArray(desktopPreferences.enabled_models);
     for (const row of modelRows) {
       row.querySelector('input').checked = desktopPreferences.enabled_models?.includes(row.dataset.model) || false;
     }
     showInterfaceMessage($('#modelManagerError'), '');
-    modelManager.showModal();
     renderModelManager();
   }
   if (!modelDownloadRunning) {
@@ -218,7 +224,7 @@ finishModels.onclick = async () => {
     }
     await saveDesktopSettings({ enabled_models: selected, ...(setupInProgress ? { setup_complete: true } : {}) });
     setupInProgress = false;
-    modelManager.close();
+    desktopDialog.close();
   } catch (error) {
     showInterfaceMessage($('#modelManagerError'), error.message);
   } finally {
@@ -271,7 +277,7 @@ function closeWelcome() {
   welcomeDialog.close();
 }
 
-$('#reopenSetup').onclick = () => {
+$('#reviewIntro').onclick = $('#reopenSetup').onclick = () => {
   desktopDialog.close();
   openSetup();
 };
@@ -281,15 +287,15 @@ welcomeDialog.addEventListener('cancel', (event) => {
   if (desktopPreferences.setup_complete) closeWelcome();
 });
 function cancelModelSetup() {
-  modelManager.close();
+  desktopDialog.close();
   if (setupInProgress) openSetup();
 }
 $('#cancelModelSetup').onclick = cancelModelSetup;
-modelManager.addEventListener('cancel', (event) => {
+desktopDialog.addEventListener('cancel', (event) => {
   event.preventDefault();
   if (!modelDownloadRunning) cancelModelSetup();
 });
-for (const id of ['settingsManageModels', 'batchManageModels', 'historyManageModels']) {
+for (const id of ['batchManageModels', 'historyManageModels']) {
   $(`#${id}`).onclick = showModelManager;
 }
 modelManager.addEventListener('change', renderModelManager);
@@ -304,5 +310,5 @@ desktopCall('recordingState').then(receiveNativeModel).catch(() => {});
 if (!desktopPreferences.setup_complete) {
   openSetup();
 } else if (!desktopPreferences.folder_available) {
-  desktopDialog.showModal();
+  showDesktopSettings('archive');
 }

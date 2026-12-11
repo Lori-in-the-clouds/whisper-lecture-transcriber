@@ -62,6 +62,7 @@ for size in 16 32 128 256 512; do
     sips -z "$size" "$size" "$icon" --out "$iconset/icon_${size}x${size}.png" >/dev/null
     sips -z "$retina" "$retina" "$icon" --out "$iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
+cp "$iconset/icon_128x128@2x.png" "$resources/static/app-icon.png"
 iconutil -c icns -o "$resources/Transcribo.icns" "$iconset"
 swift_options=(--package-path macos --scratch-path "$root/build/swift-package" --cache-path "$root/build/swift-package-cache" --disable-keychain -c release)
 swift build "${swift_options[@]}" --product Transcribo
