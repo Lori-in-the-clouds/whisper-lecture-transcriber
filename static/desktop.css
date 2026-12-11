@@ -127,64 +127,6 @@
 .settings-section { padding: 14px 0; border-top: 1px solid var(--line); margin-top: 14px; }
 .settings-section + .settings-section { margin-top: 0; }
 .settings-section > label { font-weight: 600; font-size: 13px; }
-#guideDialog { width: min(790px, calc(100vw - 32px)); max-width: none; padding: 0; scrollbar-color: var(--muted) transparent; }
-.guide-header {
-  position: sticky;
-  top: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 14px;
-  padding: 18px 24px;
-  border-bottom: 1px solid var(--line);
-  background: var(--canvas);
-}
-.guide-header h2 { margin: 0; font-size: 21px; }
-.guide-header .guide-close { --history-line: var(--line); --history-hover: var(--soft); }
-.guide-body {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  padding: 16px 20px 20px;
-}
-.guide-card {
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 15px;
-}
-.guide-card h3 {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-  margin: 0;
-  font-size: 15px;
-}
-.guide-card ul { margin: 10px 0 0; padding-inline-start: 18px; color: var(--muted); font-size: 13px; }
-.guide-card li + li { margin-top: 6px; }
-.guide-preview {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  min-height: 46px;
-  padding: 8px;
-  margin-top: 10px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--soft);
-  font-size: 11px;
-}
-.guide-chip { display: inline-flex; gap: 5px; align-items: center; padding: 3px 7px; border: 1px solid var(--line); border-radius: 6px; background: var(--canvas); }
-.guide-preview .record-dot { width: 6px; height: 6px; }
-.guide-preview .live-switch-track { width: 26px; height: 15px; }
-.guide-preview .live-switch-track::before { width: 11px; height: 11px; transform: translateX(11px); }
-.guide-preview .live-switch-track { background: var(--blue); }
-.guide-history-preview { display: grid; grid-template-columns: 1fr auto; }
-.guide-history-preview > span { padding: 4px 6px; }
-.guide-history-preview > span + span { border-inline-start: 1px solid var(--line); }
-@media (max-width: 700px) {
-  .guide-body { grid-template-columns: 1fr; }
-}
 .settings-button {
   padding: 6px 11px;
   border: 1px solid var(--line);

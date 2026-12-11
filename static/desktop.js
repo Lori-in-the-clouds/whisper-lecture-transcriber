@@ -145,11 +145,6 @@ $('#showFolder').onclick = () => settingsAction($('#showFolder'), () => desktopC
 $('#showHistoryStorage').onclick = () => settingsAction($('#showHistoryStorage'), () => desktopCall('showFolder', desktopStorage.history));
 $('#settingsButton').onclick = () => showDesktopSettings();
 $('#closeSettings').onclick = () => desktopDialog.close();
-const guideDialog = $('#guideDialog');
-$('#showGuide').onclick = () => guideDialog.showModal();
-guideDialog.addEventListener('click', (event) => {
-  if (event.target === guideDialog) guideDialog.close();
-});
 window.addEventListener('transcribo:folder-unavailable', () => showDesktopSettings('archive'));
 systemAppearance.addEventListener('change', applyDesktopAppearance);
 renderDesktopSettings();

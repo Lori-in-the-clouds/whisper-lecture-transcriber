@@ -47,12 +47,23 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
                     "automaticUpdates", "checkForUpdates", "showReleaseNotes", "releaseHighlights"):
         assert page.count(f'id="{control}"'.encode()) == 1, control
     assert request("/static/app-icon.png").startswith(b"\x89PNG")
+    for control in ("guideQuery", "guideTopics", "guideVideo", "guideAction"):
+        assert page.count(f'id="{control}"'.encode()) == 1, control
+    for language in ("it", "en"):
+        for topic in ("record", "files", "voices", "history", "edit", "parts", "retry", "archive", "models", "settings", "updates"):
+            asset = f"/static/guide/{language}/{topic}"
+            assert request(asset + ".png").startswith(b"\x89PNG"), asset
+            if topic in ("record", "files", "voices", "edit", "settings"):
+                # WebKit loads local videos using byte ranges.
+                header = request(asset + ".mp4", headers={"Range": "bytes=0-15"})
+                assert len(header) == 16 and header[4:8] == b"ftyp", asset
     for control in ("toggleLectureHistorySidebar", "lecturePartNavigator", "lectureSpeakerButton",
                     "previewSpeakers", "liveSpeakers", "fileSpeakers", "quickLive"):
         assert f'id="{control}"'.encode() in page, control
     for control in ("historySearch", "toggleLectureSearch", "toggleLectureEdit", "markRecording"):
         assert f'id="{control}"'.encode() in page
     for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js",
+                 "/static/guide.js", "/static/guide.css",
                  "/static/i18n.js", "/static/models.js", "/static/settings.css", "/static/updates.js", "/static/media.js", "/static/lecture-tools.js"):
         assert request(path)
     assert json.loads(request("/api/library")) == {"entries": []}

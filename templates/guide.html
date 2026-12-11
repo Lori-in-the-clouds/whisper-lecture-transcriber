@@ -1,0 +1,56 @@
+{% macro guide_icon(path) -%}
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="{{ path }}"/></svg>
+{%- endmacro %}
+<dialog class="desktop-dialog" id="guideDialog" aria-labelledby="guideHeading" data-media="{{ url_for('static', filename='guide/') }}">
+  <header class="guide-head">
+    {{ guide_icon("M12 6C9 4 5 4 2 5v14c3-1 7-1 10 1 3-2 7-2 10-1V5c-3-1-7-1-10 1zm0 0v14") }}
+    <h2 id="guideHeading" data-i18n="Using Transcribo">{{ tr("Using Transcribo") }}</h2>
+    <button id="guideClose" type="button" aria-label="{{ tr('Close guide') }}" data-i18n-aria-label="Close guide" autofocus>
+      {{ guide_icon("M6 6l12 12M18 6 6 18") }}
+    </button>
+  </header>
+  <div class="guide-layout">
+    <aside class="guide-index">
+      <label class="guide-search">
+        {{ guide_icon("M16.5 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0ZM15 15l6 6") }}
+        <input type="search" id="guideQuery" data-i18n-aria-label="Search the guide" aria-label="{{ tr('Search the guide') }}" autocomplete="off">
+      </label>
+      <nav id="guideTopics" data-i18n-aria-label="Topics" aria-label="{{ tr('Topics') }}"></nav>
+      <div id="guideNoResults" hidden>
+        <span data-i18n="No topics found">{{ tr("No topics found") }}</span>
+        <button id="guideClear" type="button" data-i18n="Clear search">{{ tr("Clear search") }}</button>
+      </div>
+    </aside>
+    <div class="guide-main">
+      <article id="guidePage" aria-labelledby="guideTitle" tabindex="0">
+        <div class="guide-page-head">
+          <h3 id="guideTitle" aria-live="polite"></h3>
+          <button type="button" id="guideExpand" aria-pressed="false">{{ guide_icon("M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6") }}</button>
+        </div>
+        <div id="guideStage">
+          <button type="button" id="guidePreview">
+            <img id="guideImage" alt="">
+            <span id="guidePlay">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M6 3.8a1 1 0 0 1 1.5-.9l13 8.2a1 1 0 0 1 0 1.8l-13 8.2a1 1 0 0 1-1.5-.9z"/></svg>
+              <span data-i18n="Watch demo">{{ tr("Watch demo") }}</span>
+              <time id="guideDuration"></time>
+            </span>
+          </button>
+          <video id="guideVideo" controls playsinline muted preload="none" hidden aria-describedby="guideSteps"></video>
+        </div>
+        <p id="guideMediaNotice" role="status"></p>
+        <ol id="guideSteps"></ol>
+        <aside class="guide-tip">
+          {{ guide_icon("M9 17c0-4-4-4-4-9a7 7 0 0 1 14 0c0 5-4 5-4 9H9Zm0 3h6m-5 2h4") }}
+          <p id="guideHint"></p>
+        </aside>
+      </article>
+      <footer class="guide-footer">
+        <button type="button" id="guideAction"><span></span>{{ guide_icon("M4 12h16m-6-6 6 6-6 6") }}</button>
+        <button type="button" id="guidePrev" data-i18n-aria-label="Previous topic" aria-label="{{ tr('Previous topic') }}">{{ guide_icon("m15 6-6 6 6 6") }}</button>
+        <span id="guidePosition"></span>
+        <button type="button" id="guideNext" data-i18n-aria-label="Next topic" aria-label="{{ tr('Next topic') }}">{{ guide_icon("m9 6 6 6-6 6") }}</button>
+      </footer>
+    </div>
+  </div>
+</dialog>

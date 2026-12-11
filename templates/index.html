@@ -16,15 +16,6 @@
     <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
   </button>
 {% endmacro %}
-{% macro guide_card(icon, title, steps) -%}
-  <section class="guide-card">
-    <h3><span aria-hidden="true">{{ icon }}</span><span data-i18n="{{ title }}">{{ tr(title) }}</span></h3>
-    {% if caller is defined %}{{ caller() }}{% endif %}
-    <ul>
-      {% for step in steps %}<li data-i18n="{{ step }}">{{ tr(step) }}</li>{% endfor %}
-    </ul>
-  </section>
-{%- endmacro -%}
 <!doctype html>
 <html lang="{{ interface_language }}">
 <head>
@@ -33,6 +24,7 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='polish.css') }}">
   {% if preferences %}<link rel="stylesheet" href="{{ url_for('static', filename='desktop.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='guide.css') }}">
   <link rel="stylesheet" href="{{ url_for('static', filename='settings.css') }}">{% endif %}
 </head>
 <body>
@@ -288,84 +280,7 @@
     </div>
   </main>
   {% if preferences %}
-  <dialog class="desktop-dialog" id="guideDialog" aria-labelledby="guideHeading">
-    <header class="guide-header">
-      <h2 id="guideHeading" data-i18n="Using Transcribo">{{ tr("Using Transcribo") }}</h2>
-      <form method="dialog">
-        <button type="submit" class="history-close guide-close" aria-label="{{ tr("Close guide") }}" data-i18n-aria-label="Close guide" title="{{ tr("Close guide") }}" data-i18n-title="Close guide" autofocus>
-          <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-        </button>
-      </form>
-    </header>
-    <div class="guide-body">
-      {% call guide_card("🎙️", "Record a lesson", [
-        "Click Record at the top. Allow microphone access if your Mac asks.",
-        "Use Pause and Resume during a break. Click Stop to save the audio in History.",
-        "If you only want the audio, turn off Live transcript before you start. You can transcribe the audio later from History."
-      ]) %}
-        <div class="guide-preview" aria-hidden="true">
-          <span class="guide-chip"><i class="record-dot"></i><span data-i18n="Record">{{ tr("Record") }}</span></span>
-          <span>→</span>
-          <span class="guide-chip" data-i18n="Pause">{{ tr("Pause") }}</span>
-          <span class="guide-chip" data-i18n="Stop">{{ tr("Stop") }}</span>
-        </div>
-      {% endcall %}
-      {% call guide_card("💬", "See the words while you record", [
-        "Before your first lesson, connect to the internet and download Nemotron from Settings → Advanced. You can use it offline after the download.",
-        "Turn on Live transcript and choose the Spoken language. Click Record to see the text appear on the left.",
-        "If the model is still loading when you start, Transcribo can record the audio while it gets ready."
-      ]) %}
-        <div class="guide-preview" aria-hidden="true">
-          <span class="live-switch-track"></span>
-          <span data-i18n="Live transcript">{{ tr("Live transcript") }}</span>
-          <span class="guide-chip"><span data-i18n="Italian">{{ tr("Italian") }}</span><span>⌄</span></span>
-        </div>
-      {% endcall %}
-      {% if file_speakers %}
-      {{ guide_card("👥", "See who is speaking", [
-        "Transcribo uses two different models to tell voices apart. You can download each one in Settings → Advanced.",
-        "Under Live transcript, turn on Distinguish speakers. The live recording model gives each voice a color and a label, such as Speaker 1. Words may appear before the label.",
-        "For audio and video, turn on Distinguish speakers before adding files to the queue. Transcribo uses the file analysis model.",
-        "In History, choose Rename speakers to give each person a name. Reanalyze speakers uses the file analysis model, even for a live recording.",
-        "For quicker live text, open Settings → Advanced and enable Faster text. Standard mode is a good choice on battery."
-      ]) }}
-      {% endif %}
-      {% call guide_card("📂", "Transcribe audio you already have", [
-        "Click Choose audio files or drag files into the box. Pick the language of the audio if you know it.",
-        "Pick Whisper Large for accuracy, Whisper Turbo for speed, or Nemotron to use the same model as Live transcript. The first time you use a model, Transcribo needs internet to download it.",
-        "If several files belong to the same lesson, turn on Merge transcripts. Then click Add to queue and watch the text appear on the left."
-      ]) %}
-        <div class="guide-preview" aria-hidden="true">
-          <span class="guide-chip" data-i18n="Choose audio files">{{ tr("Choose audio files") }}</span>
-          <span>→</span>
-          <span class="guide-chip" data-i18n="Add to queue">{{ tr("Add to queue") }}</span>
-        </div>
-      {% endcall %}
-      {% call guide_card("🕘", "Find and download your work", [
-        "Open History with the clock icon at the top. Choose an item on the right to see its text on the left.",
-        "Click the pencil to rename a recording. To transcribe it again, pick Whisper Large, Whisper Turbo or Nemotron and click Transcribe.",
-        "Use Download to save the text as plain text, Markdown or HTML."
-      ]) %}
-        <div class="guide-preview guide-history-preview" aria-hidden="true">
-          <span data-i18n="Transcript">{{ tr("Transcript") }}</span>
-          <span data-i18n="History">{{ tr("History") }}</span>
-        </div>
-      {% endcall %}
-      {{ guide_card("🔖", "Review your lectures", [
-        "Use Search History to look across lectures, or Find in transcript to search the open lecture. Select a timed result to jump to that point.",
-        "While you record, click Add bookmark. You can rename your bookmarks and jump to them after you stop.",
-        "Click the pencil next to the magnifying glass to edit the transcript directly. Click Save when you are done."
-      ]) }}
-      {{ guide_card("⚙️", "Set up Transcribo", [
-        "Open Settings → Archive to choose where to save your transcripts. Transcribo puts each lesson in its own folder. Use Show in Finder to open it.",
-        "Use App language for the menus and Appearance for the light or dark theme. Use Spoken language in the Live transcript card for the audio."
-      ]) }}
-      {{ guide_card("💡", "Before class", [
-        "Try a short recording. Put the Mac as close as you can to the speaker and check that you can hear the audio in History.",
-        "If the microphone is blocked, open your Mac’s System Settings, go to Privacy & Security → Microphone, and allow Transcribo."
-      ]) }}
-    </div>
-  </dialog>
+  {% include "guide.html" %}
   <dialog class="history-dialog history-expanded" id="lectureHistoryDialog"
           aria-label="{{ tr("History") }}" data-i18n-aria-label="History">
     <div class="history-layout">
@@ -469,5 +384,6 @@
   <script src="{{ url_for('static', filename='updates.js') }}"></script>
   <script src="{{ url_for('static', filename='lectures.js') }}"></script>
   <script src="{{ url_for('static', filename='lecture-tools.js') }}"></script>
+  <script src="{{ url_for('static', filename='guide.js') }}"></script>
   {% endif %}
 </body></html>
