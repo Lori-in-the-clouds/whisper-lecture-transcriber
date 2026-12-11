@@ -42,11 +42,11 @@ Nemotron supports live transcription in Italian, English, French, German, Spanis
 
 ## Follow a conversation
 
-On **macOS 15 or later**, Transcribo can tell speakers apart and give each voice a color and a label such as **Speaker 1**. Open **Settings → Manage models** to download the speaker models before class if you plan to work offline.
+On **macOS 15 or later**, Transcribo can tell speakers apart and give each voice a color and a label such as **Speaker 1**. It automatically chooses between two speaker detection models. You can download them separately under **Settings → Manage models** before going offline.
 
-- **Live.** Turn on **Distinguish speakers live** to see who is speaking as you record with the microphone. Words may appear before the label is ready.
-- **Saved files.** Turn on **Distinguish speakers** in the file settings before adding audio or video to the queue. This works with all three transcription models. Merged files share one set of speaker labels.
-- **History.** Select a saved recording with a timed transcript. Choose **Distinguish speakers** to analyze it or **Rename speakers** to change a label and update your exports. Choose **Reanalyze speakers** to run another pass on the saved media.
+- **Live recording model.** Turn on **Distinguish speakers** under **Live transcript** to see who is speaking as you record with the microphone. Words may appear before the label is ready.
+- **File analysis model.** Turn on **Distinguish speakers** in the file settings before adding audio or video to the queue. This works with all three transcription models. Merged files share one set of speaker labels.
+- **History.** Select a saved recording with a timed transcript. Choose **Distinguish speakers** to analyze it or **Rename speakers** to change a label and update your exports. **Reanalyze speakers** uses the file analysis model, even for recordings originally labeled live.
 
 For shorter live transcription intervals, enable **Faster text** under **Settings → Manage models**. It checks for new words every 560 ms. The standard 1,120 ms mode uses less processing and is a good starting point on battery.
 

@@ -306,10 +306,10 @@
       status?.status === 'failed' ? 'Try speaker analysis again' : 'Distinguish speakers');
     const profile = running || !names.length ? 'Fast32' : current?.speaker_analysis?.profile;
     const badge = $('#lectureSpeakerProfile');
-    badge.textContent = t({ Low: 'Live', Fast32: 'Saved files' }[profile]);
+    badge.textContent = t({ Low: 'Live recording model', Fast32: 'File analysis model' }[profile]);
     badge.classList.toggle('is-hidden', !badge.textContent);
     speakerButton.title = names.length ? t('Rename speakers') :
-      t(visible && !status.available && status.error ? status.error : 'Analyze voices in the saved recording. The first use may require a download.');
+      t(visible && !status.available && status.error ? status.error : 'Uses the file analysis model. The first use may require a download.');
     const message = running ? 'Distinguishing speakers…' : (status?.error || '');
     const progress = $('#lectureSpeakerProgress');
     $('#lectureSpeakerAnalysis').classList.toggle('is-hidden', !visible || !message);
@@ -371,6 +371,10 @@
       speakerSelect.replaceChildren(...names.map(([id, name]) => new Option(name, id)));
       speakerSelect.onchange();
       speakerRetry.disabled = !(speakerStatus || detail?.speaker_analysis)?.available;
+      const switchingModels = !speakerRetry.disabled && detail?.speaker_analysis?.profile === 'Low';
+      $('#speakerReanalysisHint').classList.toggle('is-hidden', !switchingModels);
+      if (switchingModels) speakerRetry.setAttribute('aria-describedby', 'speakerReanalysisHint');
+      else speakerRetry.removeAttribute('aria-describedby');
       speakerDialog.showModal();
       speakerName.focus();
       speakerName.select();

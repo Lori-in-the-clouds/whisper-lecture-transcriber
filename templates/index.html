@@ -59,7 +59,8 @@
           <div><span class="section-label" data-i18n="LIVE TRANSCRIPT">{{ tr("LIVE TRANSCRIPT") }}</span><h1 id="previewTitle" data-i18n="No audio selected">{{ tr("No audio selected") }}</h1></div>
           <div class="transcript-actions">
             {% if preferences and file_speakers %}
-            <button type="button" class="secondary-button review-action is-hidden" id="previewSpeakers" data-i18n="Distinguish speakers">{{ tr("Distinguish speakers") }}</button>
+            <button type="button" class="secondary-button review-action is-hidden" id="previewSpeakers" data-i18n="Distinguish speakers"
+                    data-i18n-title="Uses the file analysis model." title="{{ tr("Uses the file analysis model.") }}">{{ tr("Distinguish speakers") }}</button>
             {% endif %}
             <button id="stopCurrent" class="stop-button is-hidden" data-i18n="Stop transcription">{{ tr("Stop transcription") }}</button><div id="downloadCurrent" class="is-hidden"></div>
           </div>
@@ -223,8 +224,8 @@
               {% if file_speakers %}
               <label class="live-toggle live-speakers-option is-hidden" id="liveSpeakersOption">
                 <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m5 8v-2a4 4 0 0 0-3-3.9"/></svg></span>
-                <span><strong id="liveSpeakersTitle" data-i18n="Distinguish speakers live">{{ tr("Distinguish speakers live") }}</strong>
-                  <small id="liveSpeakersHint" data-i18n="Each speaker gets a different color.">{{ tr("Each speaker gets a different color.") }}</small></span>
+                <span><strong id="liveSpeakersTitle" data-i18n="Distinguish speakers">{{ tr("Distinguish speakers") }}</strong>
+                  <small id="liveSpeakersHint" data-i18n="Live recording model">{{ tr("Live recording model") }}</small></span>
                 <input id="liveSpeakers" type="checkbox" role="switch" aria-labelledby="liveSpeakersTitle" aria-describedby="liveSpeakersHint">
                 <span class="live-switch-track" aria-hidden="true"></span>
               </label>
@@ -254,7 +255,7 @@
             <label class="live-toggle live-speakers-option file-speakers-option">
               <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m5 8v-2a4 4 0 0 0-3-3.9"/></svg></span>
               <span><strong id="fileSpeakersTitle" data-i18n="Distinguish speakers">{{ tr("Distinguish speakers") }}</strong>
-                <small id="fileSpeakersHint" data-i18n="Shows who is speaking in audio and video files.">{{ tr("Shows who is speaking in audio and video files.") }}</small></span>
+                <small id="fileSpeakersHint" data-i18n="File analysis model">{{ tr("File analysis model") }}</small></span>
               <input id="fileSpeakers" type="checkbox" role="switch" aria-labelledby="fileSpeakersTitle" aria-describedby="fileSpeakersHint">
               <span class="live-switch-track" aria-hidden="true"></span>
             </label>
@@ -321,9 +322,10 @@
       {% endcall %}
       {% if file_speakers %}
       {{ guide_card("👥", "See who is speaking", [
-        "Before recording, turn on Distinguish speakers live. Each voice gets a color and a label, such as Speaker 1. The words may appear before the label.",
-        "For audio and video files, turn on Distinguish speakers before adding them to the queue.",
-        "In History, open Rename speakers to give each person a name. Choose Reanalyze speakers to check the saved recording again.",
+        "Transcribo uses two different models to tell voices apart. You can download each one in Settings → Manage models.",
+        "Under Live transcript, turn on Distinguish speakers. The live recording model gives each voice a color and a label, such as Speaker 1. Words may appear before the label.",
+        "For audio and video, turn on Distinguish speakers before adding files to the queue. Transcribo uses the file analysis model.",
+        "In History, choose Rename speakers to give each person a name. Reanalyze speakers uses the file analysis model, even for a live recording.",
         "For quicker live text, open Settings → Manage models and enable Faster text. Standard mode is a good choice on battery."
       ]) }}
       {% endif %}
@@ -400,8 +402,10 @@
       <label class="field"><span data-i18n="Speaker">{{ tr("Speaker") }}</span><select id="lectureSpeakerSelect" required></select></label>
       <label class="field"><span data-i18n="Speaker name">{{ tr("Speaker name") }}</span><input id="lectureSpeakerName" maxlength="80" required></label>
       <p class="form-error" id="lectureSpeakerError" role="status"></p>
+      <p class="is-hidden" id="speakerReanalysisHint" data-i18n="These voices were labeled live. Reanalyzing the recording will use the file analysis model.">{{ tr("These voices were labeled live. Reanalyzing the recording will use the file analysis model.") }}</p>
       <div class="settings-actions setup-footer">
-        <button type="button" class="settings-button speaker-retry" id="reanalyzeLectureSpeakers" data-i18n="Reanalyze speakers">{{ tr("Reanalyze speakers") }}</button>
+        <button type="button" class="settings-button speaker-retry" id="reanalyzeLectureSpeakers" data-i18n="Reanalyze speakers"
+                data-i18n-title="Uses the file analysis model." title="{{ tr("Uses the file analysis model.") }}">{{ tr("Reanalyze speakers") }}</button>
         <button type="button" class="settings-button" id="cancelLectureSpeaker" data-i18n="Cancel">{{ tr("Cancel") }}</button>
         <button type="submit" class="settings-button setup-primary" id="saveLectureSpeaker" data-i18n="Save">{{ tr("Save") }}</button>
       </div>
@@ -461,20 +465,27 @@
     </div>
     {% if file_speakers %}
     <section class="voice-models" aria-labelledby="voiceModelsHeading">
-      <h3 id="voiceModelsHeading" data-i18n="Speaker detection">{{ tr("Speaker detection") }}</h3>
-      <p data-i18n="Transcribo picks the right mode automatically. To work offline, download the models you need in advance.">{{ tr("Transcribo picks the right mode automatically. To work offline, download the models you need in advance.") }}</p>
+      <h3 id="voiceModelsHeading" data-i18n="Speaker detection models">{{ tr("Speaker detection models") }}</h3>
+      <p data-i18n="Transcribo automatically chooses between two different models. You can download each one separately for offline use.">{{ tr("Transcribo automatically chooses between two different models. You can download each one separately for offline use.") }}</p>
       <div class="voice-model-list">
         {% for profile, name, description in [
-          ("Low", "Live", "Shows who is speaking as you record with the microphone."),
-          ("Fast32", "Saved files", "Distinguishes voices in audio files, videos and recordings in History.")
+          ("Low", "Live recording model", "Shows who is speaking as you record with the microphone."),
+          ("Fast32", "File analysis model", "Distinguishes voices in audio files, videos and recordings in History.")
         ] %}
         <div class="voice-model-row" data-speaker-profile="{{ profile }}">
+          <svg class="voice-model-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {% if profile == "Low" %}
+            <rect x="9" y="2" width="6" height="13" rx="3"/><path d="M5 10v1a7 7 0 0 0 14 0v-1M12 18v4M9 22h6"/>
+            {% else %}
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 14v2m4-5v8m4-6v4"/>
+            {% endif %}
+          </svg>
           <span class="model-manager-copy">
             <strong id="voiceModelName{{ loop.index }}" data-i18n="{{ name }}">{{ tr(name) }}</strong>
             <small data-i18n="{{ description }}">{{ tr(description) }}</small>
           </span>
           <button type="button" class="settings-button" disabled id="downloadVoiceModel{{ loop.index }}"
-                  aria-labelledby="downloadVoiceModel{{ loop.index }} voiceModelsHeading voiceModelName{{ loop.index }}"></button>
+                  aria-labelledby="downloadVoiceModel{{ loop.index }} voiceModelName{{ loop.index }}"></button>
           <span class="model-manager-status is-hidden" role="status"></span>
         </div>
         {% endfor %}

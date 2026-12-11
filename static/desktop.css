@@ -233,6 +233,7 @@
 }
 .voice-model-row { display: flex; align-items: center; gap: 14px; padding: 11px 0; }
 .voice-model-row + .voice-model-row { border-top: 1px solid var(--line); }
+.voice-model-icon { flex: none; width: 21px; height: 21px; color: var(--blue); }
 .voice-model-row .model-manager-copy { flex: 1; }
 .voice-model-row .model-manager-copy small { margin-top: 3px; font-size: 12px; line-height: 1.35; }
 .voice-model-row .settings-button { flex: none; font-size: 13px; font-weight: 550; color: var(--blue); }
@@ -952,6 +953,15 @@
 }
 .history-expanded .review-action { gap: 8px; border-radius: 11px; }
 .history-expanded #lectureSpeakerButton { padding-inline: 12px; }
+@media (max-width: 760px) {
+  .history-expanded #lectureSpeakerButton:has(#lectureSpeakerProfile:not(.is-hidden)) {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 1px 8px;
+    justify-items: start;
+  }
+  #lectureSpeakerButton svg { grid-row: span 2; }
+}
 .history-expanded .review-action:is([aria-expanded="true"], [aria-pressed="true"], #lectureSpeakerButton) {
   border-color: color-mix(in srgb, var(--history-accent) 48%, transparent);
   background: var(--history-selected);
@@ -1014,7 +1024,7 @@
 }
 [data-appearance="light"] .speaker-turn { color: var(--speaker-light, var(--history-muted)); }
 .speaker-label { font-weight: 720; }
-#lectureSpeakerForm .field + .field { margin-top: 12px; }
+#lectureSpeakerForm .field + .field { display: block; margin-top: 12px; }
 .speaker-retry { margin-inline-end: auto; }
 
 .lecture-body.is-editing :is(#lectureTranscript, #lectureEmpty) { display: none; }
