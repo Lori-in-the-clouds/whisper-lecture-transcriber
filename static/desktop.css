@@ -594,7 +594,7 @@
 .history-sidebar-collapsed .history-sidebar-chevron { transform: rotate(180deg); transform-origin: 9.5px 12px; }
 .history-list { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 12px; }
 .history-empty { margin: 8px; color: var(--history-muted); font-size: 13px; }
-#lectureHistory { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+#lectureHistory { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin: 0; padding: 0; list-style: none; }
 #lectureHistory:empty { display: none; }
 #lectureHistory button {
   width: 100%;
