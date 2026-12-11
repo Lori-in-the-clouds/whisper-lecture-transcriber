@@ -44,9 +44,9 @@ Nemotron supports live transcription in Italian, English, French, German, Spanis
 
 On **macOS 15 or later**, Transcribo can tell speakers apart and give each voice a color and a label such as **Speaker 1**. Open **Settings → Manage models** to download the speaker models before class if you plan to work offline.
 
-- **Live recording.** Turn on **Distinguish speakers live**. The **Low** model adds labels while Nemotron transcribes. Words may appear before the label is ready.
-- **Audio and video files.** Turn on **Distinguish speakers** in the file settings. **Fast32** works with all three transcription models. Merged files share one set of speaker labels.
-- **History.** Select a saved recording with a timed transcript. Choose **Distinguish speakers** to analyze it or **Rename speakers** to change a label and update your exports. Choose **Reanalyze with Fast32** to run another pass on the saved media.
+- **Live.** Turn on **Distinguish speakers live** to see who is speaking as you record with the microphone. Words may appear before the label is ready.
+- **Saved files.** Turn on **Distinguish speakers** in the file settings before adding audio or video to the queue. This works with all three transcription models. Merged files share one set of speaker labels.
+- **History.** Select a saved recording with a timed transcript. Choose **Distinguish speakers** to analyze it or **Rename speakers** to change a label and update your exports. Choose **Reanalyze speakers** to run another pass on the saved media.
 
 For shorter live transcription intervals, enable **Faster text** under **Settings → Manage models**. It checks for new words every 560 ms. The standard 1,120 ms mode uses less processing and is a good starting point on battery.
 

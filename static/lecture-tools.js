@@ -306,10 +306,10 @@
       status?.status === 'failed' ? 'Try speaker analysis again' : 'Distinguish speakers');
     const profile = running || !names.length ? 'Fast32' : current?.speaker_analysis?.profile;
     const badge = $('#lectureSpeakerProfile');
-    badge.textContent = profile || '';
-    badge.classList.toggle('is-hidden', !profile);
+    badge.textContent = t({ Low: 'Live', Fast32: 'Saved files' }[profile]);
+    badge.classList.toggle('is-hidden', !badge.textContent);
     speakerButton.title = names.length ? t('Rename speakers') :
-      t(visible && !status.available && status.error ? status.error : 'Fast32 analyzes the saved audio. The first run downloads the model.');
+      t(visible && !status.available && status.error ? status.error : 'Analyze voices in the saved recording. The first use may require a download.');
     const message = running ? 'Distinguishing speakers…' : (status?.error || '');
     const progress = $('#lectureSpeakerProgress');
     $('#lectureSpeakerAnalysis').classList.toggle('is-hidden', !visible || !message);
@@ -318,7 +318,7 @@
     else progress.removeAttribute('value');
     const statusMessage = $('#lectureSpeakerStatus');
     const text = running && Number.isFinite(status?.progress)
-      ? t('Fast32 · Distinguishing speakers… {percent}%', { percent: Math.round(status.progress) })
+      ? t('Distinguishing speakers… {percent}%', { percent: Math.round(status.progress) })
       : (message ? interfaceError(message, 'Could not distinguish speakers. Try again.') : '');
     if (statusMessage.textContent !== text) statusMessage.textContent = text;
     statusMessage.classList.toggle('speaker-analysis-error', Boolean(!running && status?.error));

@@ -46,7 +46,6 @@ function renderVoiceModels() {
     status.textContent = t('Already on this Mac');
     button.disabled = Boolean(busy || !state.liveSpeakersAvailable);
     button.textContent = t(preparing ? 'Downloading…' : 'Download');
-    button.setAttribute('aria-label', t('Download') + ' ' + row.dataset.speakerProfile);
   }
   $('#quickLiveOptions').classList.toggle('is-hidden', !state.modelReady);
   quickLive.disabled = Boolean(busy || state.preparing || !state.modelReady);

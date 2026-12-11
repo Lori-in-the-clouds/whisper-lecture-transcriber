@@ -475,7 +475,6 @@
 .live-speakers-option .live-icon svg { width: 18px; height: 18px; }
 .file-speakers-option { margin-bottom: 20px; padding: 11px 10px; background: #fcfcfd; border-color: var(--line); }
 .live-toggle.live-speakers-option small { font-size: 12px; line-height: 1.35; margin-top: 3px; }
-.live-speakers-option small b { color: var(--blue); font-weight: 600; }
 .file-speakers-option:has(input:checked) { border-color: #9dc4ef; background: #f3f8ff; }
 .file-speakers-option:has(input:checked) .live-icon { color: var(--blue); }
 #fileSpeakerError { margin: 0; font-size: 13px; color: #ffaaa6; }
@@ -521,8 +520,8 @@
   color-scheme: dark;
 }
 .history-dialog.history-expanded {
-  width: min(1220px, calc(100vw - 48px));
-  height: min(820px, calc(100dvh - 48px));
+  width: min(1360px, calc(100vw - 28px));
+  height: min(880px, calc(100dvh - 28px));
   --history-control-size: 42px;
   --history-control-border: color-mix(in srgb, currentColor 20%, transparent);
   --history-control-fill: color-mix(in srgb, currentColor 5%, transparent);

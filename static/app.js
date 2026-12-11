@@ -565,7 +565,7 @@ function statusText(job) {
   if (job.status === 'preprocessing') return `${t('Preprocessing')} · ${Math.round(job.preprocessing_progress)}%`;
   if (job.status === 'ready') return t('Ready for transcription');
   if (job.status === 'transcribing') {
-    if (job.phase === 'speakers') return t('Fast32 · Distinguishing speakers… {percent}%', { percent: job.speaker_progress });
+    if (job.phase === 'speakers') return t('Distinguishing speakers… {percent}%', { percent: job.speaker_progress });
     if (job.model === 'Nemotron') return t('Transcribing with Nemotron · {percent}%', { percent: Math.round(job.transcription_progress) });
     return `${t(job.device_fallback ? 'GPU unavailable · CPU fallback' : 'Transcribing')} · ${Math.round(job.transcription_progress)}%`;
   }
