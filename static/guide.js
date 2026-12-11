@@ -77,7 +77,7 @@
         "To search only this recording, click the **magnifying glass** above the transcript. Type a word and use the arrows to move between matches.",
         "Click the **pencil next to the magnifying glass**, place the cursor in the text and type. Choose **Save** to keep your changes or **Cancel** to discard them.",
       ],
-      tip: "The other pencil, next to the title, renames the recording. The trash button moves the History entry and its saved media to the Mac’s Trash.",
+      tip: "The pencil next to the title renames the recording and its folder. Removing a lesson from History leaves the files in Finder.",
       duration: 12,
     },
     {
@@ -119,11 +119,11 @@
       action: "archive",
       alt: "Download menu with plain text, Markdown and HTML formats.",
       steps: [
-        "Go to **Settings → Archive** and choose a folder. Transcribo creates a subfolder for each lesson. History is kept separately.",
-        "In History, click **Show in Finder** to open the lesson folder. If you see **Organize in Finder…**, use it to create the copy first.",
+        "Under **Settings → Archive**, click **Open library…**. Choose the folder containing your lesson folders. History will load them automatically.",
+        "Use **Show in Finder** to see a lesson. Rename it in History to change its folder name. Each title must be unique in that library.",
         "Choose **Download** for plain text (TXT), Markdown or HTML. Use **Download audio** or **Download video** for the recording itself.",
       ],
-      tip: "Choose TXT to paste a lesson into your notes, or HTML to read it in a browser.",
+      tip: "Use **Copy library…** to transfer lessons, speakers and bookmarks to an empty location. A TXT alone has no playback timing. Use **Check now** to check for changes or conflicts.",
     },
     {
       id: "models",

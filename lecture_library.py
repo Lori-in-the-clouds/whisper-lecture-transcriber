@@ -105,6 +105,9 @@ class LectureLibrary:
                 valid.append(item)
         return sorted(valid, key=lambda item: item["part"])
 
+    def media_path(self, uid, item):
+        return self.directory / uid / item["file"]
+
     def archive_media(self, entry_id: str, part: int, source: Path, name: str, kind: str, media_type: str) -> None:
         directory = self.directory / entry_id
         directory.mkdir(parents=True, exist_ok=True)

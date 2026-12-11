@@ -81,25 +81,33 @@
         </fieldset>
       </section>
       <section id="page-archive" role="tabpanel" aria-labelledby="tab-archive" hidden>
-        {% for heading, name, path, description, show in [
-          ("Archive in Finder", "outputFolderLabel", "outputFolderPath", "Each lesson gets its own folder with the transcript and any saved audio or video.", "showFolder"),
-          ("History storage", "historyStorageLabel", "historyStoragePath", "Transcribo keeps your History here, separate from the copies in Finder.", "showHistoryStorage")
-        ] %}
-        <div {% if loop.last %}id="historyStorage" class="is-hidden"{% endif %}>
-          <h3 id="{{ name }}">{{ caption(heading) }}</h3>
-          <div class="prefs-card folder-card">
-            <p>{{ caption(description) }}</p>
-            <div class="pref-path">{{ icon(pages[2][2]) }}<span id="{{ path }}" aria-labelledby="{{ name }}"></span></div>
-            <div class="settings-actions">
-              {% if loop.first %}
-              <button type="button" id="chooseFolder" class="settings-button">{{ tr("Choose Folder…") }}</button>
-              <button type="button" id="useDocumentsFolder" class="settings-button">{{ caption("Use Documents") }}</button>
-              {% endif %}
-              <button type="button" id="{{ show }}" class="settings-button">{{ caption("Show in Finder") }}</button>
-            </div>
+        <h3 id="outputFolderLabel">{{ caption("Active library") }}</h3>
+        <div class="prefs-card folder-card">
+          <div class="archive-location">
+            {{ icon(pages[2][2]) }}
+            <div><strong id="archiveName"></strong><small id="archiveDetails"></small></div>
           </div>
+          <div id="outputFolderPath" aria-labelledby="outputFolderLabel"></div>
+          <div class="settings-actions">
+            <button type="button" class="settings-button setup-primary" id="chooseFolder">{{ caption("Open library…") }}</button>
+            <button type="button" class="settings-button" id="transferLibrary">{{ caption("Copy library…") }}</button>
+            <button type="button" class="settings-button" id="showFolder">{{ caption("Show in Finder") }}</button>
+          </div>
+          <small>{{ caption("Opening another folder switches History. Copying saves a verified copy in an empty location and opens it. The original stays in place.") }}</small>
         </div>
-        {% endfor %}
+        <h3>{{ caption("Synchronization") }}</h3>
+        <div class="prefs-card">
+          <label class="pref-row">
+            <span>{{ caption("Update History automatically") }}<small>{{ caption("Check for new lessons and renamed folders in Finder.") }}</small></span>
+            <input id="watchLibrary" class="pref-switch" type="checkbox" role="switch" {% if auto_scan %}checked{% endif %}>
+          </label>
+          <div class="pref-row">
+            <div role="status"><span id="archiveStatus"></span><small id="archiveChecked"></small></div>
+            <button type="button" class="settings-button" id="rescanLibrary">{{ caption("Check now") }}</button>
+          </div>
+          <progress id="archiveProgress" hidden></progress>
+          <div id="archiveWarnings"></div>
+        </div>
       </section>
       <section id="modelManager" role="tabpanel" aria-labelledby="tab-advanced" hidden>
         {% include "settings-models.html" %}
@@ -120,9 +128,9 @@
         <section id="releaseHighlights" class="prefs-card" hidden>
           <h3>{{ caption("What’s new") }}</h3>
           <ul>
-            <li>{{ caption("Open the guide with the question mark and search for a task.") }}</li>
-            <li>{{ caption("Watch short demos offline or enlarge a screenshot to see each control.") }}</li>
-            <li>{{ caption("Use the shortcut below each topic to open that part of the app.") }}</li>
+            <li>{{ caption("Your folder names now match your lecture titles.") }}</li>
+            <li>{{ caption("Open a library in Archive settings to load its lessons in History.") }}</li>
+            <li>{{ caption("Copy a library with its bookmarks, speakers and playback timing.") }}</li>
           </ul>
         </section>
         <h3>{{ caption("Updates") }}</h3>

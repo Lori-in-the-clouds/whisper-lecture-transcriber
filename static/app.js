@@ -116,7 +116,7 @@ function addFiles(files) {
 }
 
 function updateQueueButton() {
-  startButton.disabled = startButton.classList.contains('loading') || !$('#model').value || !staged.some((item) => item.selected);
+  startButton.disabled = (mergeFiles.checked && $('#mergeName').dataset.invalid === 'true') || startButton.classList.contains('loading') || !$('#model').value || !staged.some((item) => item.selected);
 }
 
 function renderStaged() {
@@ -236,7 +236,7 @@ syncComputeDevice();
 
 startButton.onclick = async () => {
   const chosen = staged.filter((item) => item.selected);
-  if (!chosen.length || !$('#model').value) return;
+  if (!chosen.length || !$('#model').value || startButton.disabled) return;
   startButton.disabled = true;
   startButton.classList.add('loading');
   showInterfaceMessage($('#formError'), '');
@@ -259,6 +259,7 @@ startButton.onclick = async () => {
   form.append('merge_name', $('#mergeName').value || 'merged_lectures');
   try {
     const data = await requestJson('/api/jobs', { method: 'POST', body: form });
+    if (merge && window.archiveUI) { $('#mergeName').value = ''; $('#mergeName').dispatchEvent(new Event('input')); }
     selectedPreviewId = data.jobs[0]?.id;
     window.dispatchEvent(new Event('transcribo:queue-preview'));
     staged = staged.filter((item) => !chosen.includes(item));

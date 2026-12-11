@@ -30,9 +30,7 @@ function renderDesktopSettings({ refreshQueueLanguage = false } = {}) {
   $('#outputFolderPath').textContent = available ? path : t(folderDescription, { name: desktopStorage.archiveName });
   $('#setupFolderPath').textContent = $('#outputFolderPath').textContent;
   $('#chooseSetupModels').disabled = !available;
-  $('#historyStoragePath').textContent = desktopStorage.history;
-  $('#historyStorage').classList.toggle('is-hidden', !desktopStorage.history);
-  $('#chooseFolder').textContent = t(available ? 'Change Folder…' : 'Choose Folder…');
+  window.archiveUI?.render();
   $('#showFolder').classList.toggle('is-hidden', !available);
   if (refreshQueueLanguage) {
     languageSelect.value = language;
@@ -128,7 +126,6 @@ $('#settingsTheme').onchange = event => {
   settingsAction($('#settingsTheme'), () => saveDesktopSettings({ theme }));
 };
 for (const [id, action, errorElement] of [
-  ['chooseFolder', 'chooseFolder'], ['useDocumentsFolder', 'useDocumentsFolder'],
   ['chooseSetupFolder', 'chooseFolder', $('#setupFolderError')],
   ['useSetupDocumentsFolder', 'useDocumentsFolder', $('#setupFolderError')],
 ]) {
@@ -136,13 +133,12 @@ for (const [id, action, errorElement] of [
   button.onclick = () => settingsAction(button, async () => {
     const path = await desktopCall(action, desktopPreferences.output_folder);
     if (path) {
-      await saveDesktopSettings({ output_folder: path });
+      await window.archiveUI.open(path);
       showInterfaceMessage($('#formError'), '');
     }
   }, errorElement);
 }
 $('#showFolder').onclick = () => settingsAction($('#showFolder'), () => desktopCall('showFolder', desktopPreferences.output_folder));
-$('#showHistoryStorage').onclick = () => settingsAction($('#showHistoryStorage'), () => desktopCall('showFolder', desktopStorage.history));
 $('#settingsButton').onclick = () => showDesktopSettings();
 $('#closeSettings').onclick = () => desktopDialog.close();
 window.addEventListener('transcribo:folder-unavailable', () => showDesktopSettings('archive'));

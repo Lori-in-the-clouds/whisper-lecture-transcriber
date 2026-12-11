@@ -16,12 +16,16 @@ class DesktopSettings:
             "language": "auto", "interface_language": "en", "theme": "system",
             "output_folder": None, "setup_complete": False, "enabled_models": None,
         }
+        self.direct = False
         try:
-            self.values.update(self._validate(json.loads(path.read_text(encoding="utf-8"))))
+            saved = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(saved, dict):
+                self.direct = saved.pop("direct_library", False) is True
+            self.values.update(self._validate(saved))
         except (OSError, ValueError):
             pass
         self.legacy_output_directory = None
-        if self.values["output_folder"]:
+        if self.values["output_folder"] and not self.direct:
             previous = Path(self.values["output_folder"])
             root = archive_root(previous, self.archive_folder)
             if root != previous and previous.is_dir() and os.access(previous, os.W_OK | os.X_OK):
@@ -60,17 +64,21 @@ class DesktopSettings:
     def snapshot(self) -> dict:
         with self.lock:
             values = self.values.copy()
-            if values["output_folder"]:
+            if values["output_folder"] and not self.direct:
                 values["output_folder"] = str(archive_root(Path(values["output_folder"]), self.archive_folder))
             return {**values, "folder_available": self.output_directory() is not None}
 
     def output_directory(self) -> Path | None:
         with self.lock:
             value = self.values["output_folder"]
-            path = archive_root(Path(value), self.archive_folder) if value else None
+            path = (Path(value) if self.direct else archive_root(Path(value), self.archive_folder)) if value else None
             return path if path and path.is_dir() and os.access(path, os.W_OK | os.X_OK) else None
 
-    def update(self, changes: dict) -> dict:
+    def select_library(self, root: Path) -> dict:
+        root.mkdir(exist_ok=True)
+        return self.update({"output_folder": str(root)}, direct=True)
+
+    def update(self, changes: dict, *, direct=False) -> dict:
         with self.lock:
             self._validate(changes)
             if changes.get("output_folder") is not None:
@@ -78,21 +86,24 @@ class DesktopSettings:
                 try:
                     if not folder.is_dir():
                         raise OSError("Selected folder does not exist")
-                    folder = archive_root(folder, self.archive_folder)
+                    if not direct:
+                        folder = archive_root(folder, self.archive_folder)
                     folder.mkdir(exist_ok=True)
                     with NamedTemporaryFile(prefix=".transcribo-", dir=folder):
                         pass
                 except OSError as exc:
                     raise ValueError("Transcribo cannot write to that folder. Choose another folder.") from exc
                 changes = {**changes, "output_folder": str(folder)}
+            direct = direct if "output_folder" in changes else self.direct
             updated = self.values | changes
             with NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent, delete=False) as handle:
                 pending = Path(handle.name)
                 try:
-                    json.dump(updated, handle)
+                    json.dump(updated | ({"direct_library": True} if direct else {}), handle)
                     handle.close()
                     pending.replace(self.path)
                 finally:
                     pending.unlink(missing_ok=True)
+            self.direct = direct
             self.values = updated
             return self.snapshot()

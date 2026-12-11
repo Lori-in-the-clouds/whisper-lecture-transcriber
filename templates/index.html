@@ -261,7 +261,7 @@
             <label class="check-row" for="keepProcessed"><input id="keepProcessed" type="checkbox"><span><strong data-i18n="Keep processed audio">{{ tr("Keep processed audio") }}</strong><small data-i18n="Save the cleaned audio copy">{{ tr("Save the cleaned audio copy") }}</small></span></label>
             {% if preferences %}<label class="check-row" for="keepOriginalMedia"><input id="keepOriginalMedia" type="checkbox" checked><span><strong data-i18n="Keep the original audio and video">{{ tr("Keep the original audio and video") }}</strong><small data-i18n="Play them in History and save a copy with the transcript in Finder.">{{ tr("Play them in History and save a copy with the transcript in Finder.") }}</small></span></label>{% endif %}
             <label class="check-row" for="mergeFiles"><input id="mergeFiles" type="checkbox" aria-controls="mergeNameWrap stagedFiles"><span><strong data-i18n="Merge transcripts">{{ tr("Merge transcripts") }}</strong><small data-i18n="Combine files into one transcript">{{ tr("Combine files into one transcript") }}</small></span></label>
-            <label id="mergeNameWrap" class="field merge-name is-hidden"><span data-i18n="Merged file name">{{ tr("Merged file name") }}</span><input id="mergeName" value="merged_lectures" maxlength="80"></label>
+            <label id="mergeNameWrap" class="field merge-name is-hidden"><span data-i18n="Merged lesson title">{{ tr("Merged lesson title") }}</span><input id="mergeName" value="{{ '' if preferences else 'merged_lectures' }}" maxlength="120" aria-describedby="mergeNameError"><small class="form-error" role="status" id="mergeNameError"></small></label>
             <button id="startButton" class="primary-button" disabled><span data-i18n="Add to queue">{{ tr("Add to queue") }}</span><b>→</b></button><p id="formError" class="form-error"></p>
           </section>
 
@@ -330,7 +330,7 @@
   <dialog class="desktop-dialog setup-dialog" id="trashLectureDialog" aria-labelledby="trashLectureHeading" aria-describedby="trashLectureDescription">
     <h2 id="trashLectureHeading" data-i18n="Move lecture to Trash?">{{ tr("Move lecture to Trash?") }}</h2>
     <p id="trashLectureTitle"></p>
-    <p id="trashLectureDescription" data-i18n="The transcript and media stored in History will be moved to the macOS Trash.">{{ tr("The transcript and media stored in History will be moved to the macOS Trash.") }}</p>
+    <p id="trashLectureDescription" data-i18n="The local History entry will move to the Trash. Files in the Finder library will stay in place.">{{ tr("The local History entry will move to the Trash. Files in the Finder library will stay in place.") }}</p>
     <p class="form-error" id="trashLectureError" role="status"></p>
     <div class="settings-actions setup-footer">
       <button type="button" class="settings-button" id="cancelTrashLecture" data-i18n="Cancel" autofocus>{{ tr("Cancel") }}</button>
@@ -385,5 +385,6 @@
   <script src="{{ url_for('static', filename='lectures.js') }}"></script>
   <script src="{{ url_for('static', filename='lecture-tools.js') }}"></script>
   <script src="{{ url_for('static', filename='guide.js') }}"></script>
+  <script src="{{ url_for('static', filename='archive.js') }}"></script>
   {% endif %}
 </body></html>

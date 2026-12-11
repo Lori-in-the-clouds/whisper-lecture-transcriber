@@ -1,4 +1,5 @@
 import AppKit
+import CoreServices
 import AVFoundation
 import FluidAudio
 import Sparkle
@@ -156,7 +157,8 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         recorder = try RecordingController(support: support, previousSupport: previousSupport, liveSpeakersAvailable: Self.canDiarize, titleForRecording: { [weak self] date in
             let style = Date.FormatStyle(date: .abbreviated, time: .shortened)
                 .locale(Locale(identifier: self?.interfaceLanguage ?? "en"))
-            return self?.tr("Lecture {date}", ["date": date.formatted(style)]) ?? date.formatted(style)
+            let title = self?.tr("Lecture {date}", ["date": date.formatted(style)]) ?? date.formatted(style)
+            return title.replacingOccurrences(of: ":", with: ".").replacingOccurrences(of: "/", with: "-")
         }, onSaved: { [weak self] id in
             await self?.organizeRecording(id)
         }) { [weak self] in self?.publishRecordingState() }
@@ -297,6 +299,39 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     private func isBackendURL(_ url: URL?) -> Bool {
         guard let url, let serverURL else { return false }
         return url.scheme == serverURL.scheme && url.host == serverURL.host && url.port == serverURL.port
+    }
+
+    private var archiveEvents: FSEventStreamRef?
+    private var watchedArchive: String?
+
+    private func watchArchive(_ path: String?) -> Bool {
+        guard watchedArchive != path else { return true }
+        if let stream = archiveEvents {
+            FSEventStreamStop(stream)
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            archiveEvents = nil
+            watchedArchive = nil
+        }
+        guard let path else { return true }
+        let callback: FSEventStreamCallback = { _, _, _, _, _, _ in
+            Task { @MainActor in
+                guard let owner = NSApp.delegate as? Transcribo, owner.isBackendURL(owner.webView.url) else { return }
+                owner.webView.evaluateJavaScript("window.dispatchEvent(new Event('transcribo:archive-change')); void 0", completionHandler: nil)
+            }
+        }
+        guard let stream = FSEventStreamCreate(nil, callback, nil, [path] as CFArray,
+                FSEventStreamEventId(kFSEventStreamEventIdSinceNow), 1.0,
+                FSEventStreamCreateFlags(kFSEventStreamCreateFlagWatchRoot)) else { return false }
+        FSEventStreamSetDispatchQueue(stream, .main)
+        guard FSEventStreamStart(stream) else {
+            FSEventStreamInvalidate(stream)
+            FSEventStreamRelease(stream)
+            return false
+        }
+        archiveEvents = stream
+        watchedArchive = path
+        return true
     }
 
     private func publishUpdates() {
@@ -470,6 +505,8 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let value = payload["value"] as? String
         let documents = fileManager.urls(for: .documentDirectory, in: .userDomainMask)[0]
         switch action {
+        case "watchArchive":
+            replyHandler(watchArchive(value), nil)
         case "chooseFolder":
             guard window.attachedSheet == nil else { replyHandler(NSNull(), nil); return }
             let panel = NSOpenPanel()
@@ -478,7 +515,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             panel.canCreateDirectories = true
             panel.directoryURL = value.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? documents
             panel.prompt = tr("Choose Folder")
-            panel.message = tr("The app creates a folder named {name} in the location you choose.", ["name": Self.appName])
+            panel.message = tr("Choose a library with lesson folders or a location for a new {name} folder.", ["name": Self.appName])
             panel.beginSheetModal(for: window) { response in
                 if response == .OK, let url = panel.url {
                     replyHandler(url.path, nil)

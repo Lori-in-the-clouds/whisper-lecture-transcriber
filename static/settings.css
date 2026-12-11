@@ -64,7 +64,7 @@
 #closeSettings:disabled { opacity: .45; cursor: default; }
 .settings-content { padding: 22px var(--prefs-padding); overflow: auto; overscroll-behavior: contain; flex: 1; }
 .prefs-card { border-radius: 15px; background: var(--prefs-fill); padding: 0 17px; }
-#desktopSettings .prefs-card + h3, #historyStorage { margin-top: 22px; }
+#desktopSettings .prefs-card + h3 { margin-top: 22px; }
 .pref-row {
   display: flex; align-items: center; justify-content: space-between; gap: 18px;
   padding-block: 13px; min-height: 50px; font-weight: 500;
@@ -203,3 +203,19 @@
   .settings-header { flex-basis: 50px; }
   .about-hero img { width: 68px; height: 68px; }
 }
+
+.archive-location { display: flex; align-items: center; gap: 12px; }
+.archive-location > svg { width: 42px; height: 42px; padding: 9px; color: var(--blue); background: var(--prefs-active); border-radius: 12px; flex: none; }
+.archive-location strong { font-size: 16px; overflow-wrap: anywhere; }
+#page-archive .settings-actions { justify-content: flex-start; margin: 0 0 12px; flex-wrap: wrap; }
+#outputFolderPath { overflow-wrap: anywhere; color: var(--muted); font-size: 13px; margin: 12px 0 16px; }
+#archiveProgress { width: 100%; margin-bottom: 12px; accent-color: var(--blue); }
+#archiveStatus[data-state=ok] { color: var(--prefs-ok); }
+#archiveStatus[data-state=warning], #archiveWarnings strong { color: var(--prefs-warn); }
+#archiveWarnings .pref-row { border-top: 1px solid var(--line); flex-wrap: wrap; gap: 8px; overflow-wrap: anywhere; }
+#archiveWarnings strong { font-size: 13px; }
+#mergeNameError:empty { display: none; }
+#mergeNameError { color: #b94a28; }
+[data-appearance=dark] #mergeNameError { color: #ff9a79; }
+
+#tab-archive.archive-alert::after { content: ""; margin-left: auto; width: 7px; height: 7px; border-radius: 50%; background: var(--prefs-warn); }

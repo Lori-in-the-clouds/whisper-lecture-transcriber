@@ -426,7 +426,7 @@ function renderRecordingControls() {
   const capture = state.recording;
   $('#startRecording').classList.toggle('record-button-active', capture?.status === 'recording');
   $('#recordButtonLabel').textContent = t(capture ? (capture.status === 'paused' ? 'Recording paused' : 'Recording') : 'Record');
-  $('#startRecording').disabled = recordingActionPending || state.switchingVariant || Boolean(state.savedTranscription || (state.importing && modelToggle.checked && state.modelReady));
+  $('#startRecording').disabled = window.archiveUI?.busy() || recordingActionPending || state.switchingVariant || Boolean(state.savedTranscription || (state.importing && modelToggle.checked && state.modelReady));
   const liveReady = modelEnabled('Nemotron') && state.modelReady;
   modelToggle.checked = capture ? Boolean(capture.live) : Boolean(liveReady && liveRequested);
   modelToggle.disabled = !liveReady || Boolean(capture);
@@ -521,6 +521,7 @@ async function recordAction(action, value) {
 }
 
 $('#startRecording').onclick = () => {
+  if (window.archiveUI?.busy()) return;
   if (captureState.recording) selectLecture(captureState.recording.id);
   else recordAction('startRecording', modelToggle.checked && !modelToggle.disabled ? 'live' : 'audio');
 };
@@ -585,6 +586,7 @@ $('#renameLecture').onclick = () => {
   $('#lectureTitleInput').value = $('#lectureTitle').textContent;
   showInterfaceMessage($('#lectureTitleError'), '');
   titleDialog.showModal();
+  $('#lectureTitleInput').dispatchEvent(new Event('input'));
   $('#lectureTitleInput').select();
 };
 
@@ -623,7 +625,7 @@ $('#lectureTitleForm').onsubmit = async (event) => {
   event.preventDefault();
   const id = editingLectureId;
   const title = $('#lectureTitleInput').value.trim();
-  if (!id) return;
+  if (!id || $('#saveLectureTitle').disabled) return;
   if (!title) {
     showInterfaceMessage($('#lectureTitleError'), 'Enter a title between 1 and 120 characters.');
     $('#lectureTitleInput').focus();

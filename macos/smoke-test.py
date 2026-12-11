@@ -63,7 +63,7 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
     for control in ("historySearch", "toggleLectureSearch", "toggleLectureEdit", "markRecording"):
         assert f'id="{control}"'.encode() in page
     for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js",
-                 "/static/guide.js", "/static/guide.css",
+                 "/static/guide.js", "/static/guide.css", "/static/archive.js",
                  "/static/i18n.js", "/static/models.js", "/static/settings.css", "/static/updates.js", "/static/media.js", "/static/lecture-tools.js"):
         assert request(path)
     assert json.loads(request("/api/library")) == {"entries": []}
@@ -80,6 +80,35 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
     assert json.loads(request("/api/desktop/settings")) == saved
     page = request("/")
     assert b'<html lang="it">' in page and b'>Come usare Transcribo<' in page
+    def sync(action, **params):
+        status = json.loads(request("/api/archive", method="POST", headers={"Content-Type": "application/json"},
+                                    body=json.dumps(dict(action=action, **params)).encode()))
+        deadline = time.monotonic() + 10
+        while status["running"] and time.monotonic() < deadline:
+            time.sleep(.05)
+            status = json.loads(request("/api/archive"))
+        assert not status["running"] and not status.get("error") and not status["issues"], status
+
+    lesson = archive / "Sample"
+    lesson.mkdir()
+    (lesson / "original.wav").write_bytes((folder.parent / "probe.wav").read_bytes())
+    (lesson / "lesson.txt").write_text("Local transcript")
+    sync("scan")
+    entry, = json.loads(request("/api/library"))["entries"]
+    endpoint = "/api/library/" + entry["id"]
+    assert request(endpoint + "/media/0", headers={"Range": "bytes=0-3"}) == b"RIFF"
+    renamed = json.loads(request(endpoint, method="PATCH", headers={"Content-Type": "application/json"},
+                                 body=b'{"title":"Test lesson"}'))
+    assert renamed["title"] == "Test lesson" and not lesson.exists()
+    assert (archive / "Test lesson" / "Test lesson.txt").read_text() == "Local transcript"
+    destination = folder.parent / "Safe copy"
+    destination.mkdir()
+    sync("transfer", path=str(destination))
+    copy, = json.loads(request("/api/library"))["entries"]
+    assert copy["title"] == renamed["title"] and copy["id"] != entry["id"]
+    assert request("/api/library/" + copy["id"] + "/media/0") == (folder.parent / "probe.wav").read_bytes()
+    sync("open", path=str(folder))
+    assert json.loads(request("/api/library"))["entries"][0]["id"] == entry["id"]
     if audio is None:
         return
 
@@ -108,8 +137,8 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
             time.sleep(0.5)
         assert job["status"] == "completed", job.get("error") or job
         finder = Path(json.loads(request(f"/api/library/{job_id}/finder"))["path"])
-        assert finder.parent == archive and (finder / "smoke.wav").is_file()
-        transcript = (finder / "smoke.txt").read_text(encoding="utf-8")
+        assert finder.parent == archive and (finder / (finder.name + ".wav")).is_file()
+        transcript = (finder / (finder.name + ".txt")).read_text(encoding="utf-8")
         assert "test" in transcript.lower() and "audio" in transcript.lower(), transcript
         for extension in ("txt", "md", "html"):
             assert b"audio" in request(f'/download/{job["output_file"]}?format={extension}').lower()

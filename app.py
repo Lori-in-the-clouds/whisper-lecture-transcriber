@@ -21,6 +21,7 @@ from flask import Flask, Response, jsonify, render_template, request, send_file,
 from werkzeug.utils import secure_filename
 
 from desktop_settings import DesktopSettings
+from portable_library import BUSY, DUPLICATE, UNAVAILABLE, FinderLibrary, key
 from lecture_library import LectureLibrary, write_atomic
 from output_naming import transcript_output_stem
 from speaker_audio import ImportSpeakerAnalysis, detect_speaker_turns
@@ -58,7 +59,7 @@ def model_label(model: str) -> str:
 
 
 desktop_settings = DesktopSettings(DATA_DIR / "settings.json", set(LANGUAGE_OPTIONS), ARCHIVE_FOLDER) if DESKTOP_TOKEN else None
-library = LectureLibrary(DATA_DIR / "lectures", ARCHIVE_FOLDER) if DESKTOP_TOKEN else None
+library = FinderLibrary(DATA_DIR / "lectures", desktop_settings) if DESKTOP_TOKEN else None
 
 
 def transcript_part_heading() -> str:
@@ -73,7 +74,9 @@ def refresh_finder(entry_id: str, parent: Path | None) -> None:
         return
     try:
         library.publish_to_finder(entry_id, parent, part_heading=transcript_part_heading())
-    except OSError:
+    except (OSError, ValueError) as error:
+        if isinstance(library, FinderLibrary):
+            library.warn((library.entry(entry_id) or {}).get("title", ""), str(error) if isinstance(error, ValueError) else UNAVAILABLE, entry_id)
         logger.exception("Could not save Finder files for lecture %s", entry_id)
 
 
@@ -654,7 +657,7 @@ class QueueManager:
             try:
                 source = self._transcript_source(
                     [job.transcript for job in jobs], merged=True,
-                    title=self._merged_output_stem(first_job.merge_name),
+                    title=first_job.merge_name.strip() if isinstance(library, FinderLibrary) else self._merged_output_stem(first_job.merge_name),
                     language="auto" if mixed else part_languages[0], part_languages=part_languages,
                 )
                 if not organized:
@@ -751,6 +754,10 @@ def authorize_desktop_request():
         token = request.headers.get("X-Transcribo-Token") or token
     if not secrets.compare_digest(token.encode(), DESKTOP_TOKEN.encode()):
         return jsonify({"error": "Invalid desktop session."}), 403
+    if (isinstance(library, FinderLibrary) and library.progress["running"]
+            and request.method not in {"GET", "HEAD"} and request.endpoint != "archive_status"
+            and (request.path.startswith("/api/library") or request.endpoint == "create_jobs")):
+        return jsonify({"error": BUSY}), 423
     return None
 
 
@@ -761,6 +768,7 @@ def index():
         "index.html", language_options=LANGUAGE_OPTIONS, preferences=preferences,
         default_language=preferences["language"] if preferences else DEFAULT_LANGUAGE,
         translations=INTERFACE_TRANSLATIONS,
+        auto_scan=not isinstance(library, FinderLibrary) or library.auto_scan(),
         file_speakers=bool(library and DESKTOP_EXECUTABLE and SPEAKER_DETECTION_SUPPORTED),
     )
     if not DESKTOP_TOKEN:
@@ -779,7 +787,16 @@ def preferences():
     if request.method == "GET":
         return jsonify(desktop_settings.snapshot())
     try:
-        return jsonify(desktop_settings.update(request.get_json(silent=True)))
+        changes = request.get_json(silent=True)
+        if isinstance(library, FinderLibrary) and isinstance(changes, dict) and "output_folder" in changes:
+            if library.root and changes["output_folder"] != str(library.root):
+                return jsonify({"error": "Choose a folder in Archive settings."}), 409
+            if library.root:
+                changes.pop("output_folder")
+            saved = desktop_settings.update(changes)
+            library.root = library.current_root()
+            return jsonify(saved)
+        return jsonify(desktop_settings.update(changes))
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 400
     except OSError:
@@ -797,6 +814,74 @@ def desktop_models():
             return jsonify({"error": "Select a supported transcription model."}), 400
         whisper_downloads.start(model)
     return jsonify(whisper_downloads.snapshot())
+
+
+def check_library_title(title, uid=None):
+    if not isinstance(library, FinderLibrary):
+        return
+    library.check_title(title, uid)
+    if any(job.merge_requested and key(job.merge_name) == key(title) and job.group_id != uid
+           and job.status not in {"completed", "failed", "cancelled"} for job in manager.jobs.values()):
+        raise ValueError(DUPLICATE)
+
+
+@app.post("/api/archive/title")
+def archive_title():
+    if not isinstance(library, FinderLibrary):
+        return "", 404
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return jsonify({"error": "Invalid settings."}), 400
+    try:
+        with manager.changed:
+            check_library_title(payload.get("title"), payload.get("id"))
+        return jsonify({"ok": True})
+    except ValueError as exc:
+        return jsonify({"error": str(exc)}), 400
+
+
+def synchronize_archive(action, payload):
+    try:
+        if action in ("open", "transfer"):
+            library.switch(payload.get("path"), transfer=action == "transfer")
+        else:
+            if action == "keep":
+                library.resolve(payload.get("id", ""), action)
+            library.scan()
+        library.progress.update(checked=time.time(), error=None)
+    except (ValueError, OSError) as exc:
+        logger.warning("Cannot synchronize library: %s", exc)
+        library.progress["error"] = str(exc) if isinstance(exc, ValueError) else UNAVAILABLE
+    except Exception:
+        logger.exception("Cannot synchronize library")
+        library.progress["error"] = UNAVAILABLE
+    finally:
+        library.progress["running"] = False
+
+
+@app.route("/api/archive", methods=["GET", "POST"])
+def archive_status():
+    if not isinstance(library, FinderLibrary):
+        return "", 404
+    if request.method == "POST":
+        payload = request.get_json(silent=True)
+        if isinstance(payload, dict) and type(payload.get("automatic")) is bool:
+            try:
+                return jsonify({"automatic": library.auto_scan(payload["automatic"])})
+            except OSError:
+                return jsonify({"error": "Transcribo could not save your settings."}), 500
+        if not isinstance(payload, dict) or payload.get("action") not in ("open", "transfer", "scan", "keep"):
+            return jsonify({"error": "Invalid settings."}), 400
+        action = payload["action"]
+        with manager.changed:
+            if (library.progress["running"]
+                    or any(j.status not in {"completed", "failed", "cancelled"} for j in manager.jobs.values())
+                    or any(s.get("status") == "running" for s in manager.speaker_jobs.values())
+                    or any(library_entry_busy(e) for e in library.entries())):
+                return jsonify({"error": BUSY}), 409
+            library.progress.update(running=True, action=action, done=0, total=0, error=None)
+            threading.Thread(target=synchronize_archive, args=(action, payload), daemon=True).start()
+    return jsonify({**library.progress, "issues": list(library.issues), "settings": desktop_settings.snapshot()})
 
 
 @app.post("/api/jobs")
@@ -871,7 +956,18 @@ def create_jobs():
         if isinstance(error, ValueError):
             return jsonify({"error": str(error)}), 400
         return jsonify({"error": "Could not save the selected media."}), 500
-    manager.add(jobs, preprocessing_workers, output_directory)
+    with manager.changed:
+        if isinstance(library, FinderLibrary):
+            try:
+                if library.progress["running"] or output_directory != library.root:
+                    raise ValueError(BUSY)
+                if merge_requested:
+                    check_library_title(merge_name)
+            except ValueError as exc:
+                for path in stored:
+                    path.unlink(missing_ok=True)
+                return jsonify({"error": str(exc)}), 400
+        manager.add(jobs, preprocessing_workers, output_directory)
     return jsonify({"group_id": group_id, "jobs": [asdict(job) for job in jobs]}), 201
 
 
@@ -1110,7 +1206,7 @@ def library_speakers(entry_id: str):
         media = {}
         for item in library.media(entry_id):
             if item["part"] < len(parts):
-                media.setdefault(item["part"], library.directory / entry_id / item["file"])
+                media.setdefault(item["part"], library.media_path(entry_id, item))
         if not any(parts[index]["cues"] for index in media):
             return jsonify({"error": SPEAKER_MEDIA_REQUIRED}), 409
         word_cues = library.word_cues(entry, normalized=True, source=source)
@@ -1196,6 +1292,11 @@ def edit_library_transcript(entry_id: str):
         if library_entry_busy(entry):
             return jsonify({"error": "Wait for the recording or transcription to finish."}), 409
         try:
+            if isinstance(library, FinderLibrary) and library.record(entry_id).get("directory"):
+                folder = library.finder_directory(entry_id)
+                if not folder:
+                    raise ValueError(UNAVAILABLE)
+                library.check_text(entry_id, folder, library.record(entry_id))
             if not library.edit_transcript(entry, [(part, *change) for part, change in changes.items()]):
                 return jsonify({"error": "The transcript changed. Copy your edits before reopening it."}), 409
         except ValueError as error:
@@ -1235,6 +1336,8 @@ def library_bookmarks(entry_id: str):
             selected["title"] = title.strip()
         try:
             library.save_bookmarks(entry_id, bookmarks)
+            if isinstance(library, FinderLibrary) and entry["finder_available"]:
+                refresh_finder(entry_id, None)
         except OSError:
             return jsonify({"error": "Could not save the bookmark."}), 500
     return jsonify({"bookmarks": bookmarks})
@@ -1259,7 +1362,10 @@ def library_entry_locked(entry_id: str):
             return jsonify({"error": "Could not move this lecture to the Trash."}), 500
         with library.finder_lock:
             try:
+                previous = library.record(entry_id) if isinstance(library, FinderLibrary) else None
                 subprocess.run([DESKTOP_EXECUTABLE, "--trash-history-entry", entry_id], check=True)
+                if previous:
+                    library.forget(entry_id, previous)
             except (OSError, subprocess.SubprocessError):
                 logger.exception("Could not move history entry %s to Trash", entry_id)
                 return jsonify({"error": "Could not move this lecture to the Trash."}), 500
@@ -1284,10 +1390,14 @@ def library_entry_locked(entry_id: str):
     if request.method == "PATCH":
         payload = request.get_json(silent=True)
         try:
-            entry = library.rename(entry_id, payload.get("title") if isinstance(payload, dict) else None)
+            title = payload.get("title") if isinstance(payload, dict) else None
+            check_library_title(title, entry_id)
+            entry = library.rename(entry_id, title)
+        except OSError:
+            return jsonify({"error": UNAVAILABLE}), 409
         except ValueError as exc:
             return jsonify({"error": str(exc)}), 400
-        if entry["finder_available"]:
+        if entry["finder_available"] and not isinstance(library, FinderLibrary):
             refresh_finder(entry_id, None)
     finalize_live_speakers(entry)
     source = library.transcript(entry)
@@ -1322,6 +1432,8 @@ def library_finder(entry_id: str):
         finalize_live_speakers(entry)
         try:
             path = library.publish_to_finder(entry_id, parent, part_heading=transcript_part_heading())
+        except ValueError as exc:
+            return jsonify({"error": str(exc)}), 409
         except OSError:
             return jsonify({"error": "Could not save this lecture in Finder."}), 500
         if path is None:
@@ -1367,7 +1479,7 @@ def library_media(entry_id: str, part: int):
             return jsonify({"ok": True}), 201
     if not item:
         return jsonify({"error": "Recording not found."}), 404
-    path = library.directory / entry_id / item["file"]
+    path = library.media_path(entry_id, item)
     stem = library.download_stem(entry["title"] if not part else Path(item["name"]).stem)
     return send_file(
         path, mimetype=item["type"], conditional=True,
@@ -1449,7 +1561,7 @@ def transcribe_recording(entry_id: str):
         if not media or (document and part >= len(document["texts"])):
             return jsonify({"error": "Recording not found."}), 404
         job_id = uuid.uuid4().hex
-        source = library.directory / entry_id / media["file"]
+        source = library.media_path(entry_id, media)
         temporary = UPLOAD_DIR / f"{job_id}{source.suffix}"
         try:
             try:
