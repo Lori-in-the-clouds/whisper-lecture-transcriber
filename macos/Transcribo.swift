@@ -42,6 +42,9 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
 
     private static let isBeta = Bundle.main.object(forInfoDictionaryKey: "TranscriboChannel") as? String == "beta"
     private static var appName: String { isBeta ? "Transcribo Beta" : "Transcribo" }
+    private static var canDiarize: Bool {
+        ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 15
+    }
 
     private static func appSupportDirectory(named name: String? = nil) throws -> URL {
         try FileManager.default.url(
@@ -55,6 +58,11 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     }
 
     static func main() {
+        if let command = CommandLine.arguments.dropFirst().first,
+           ["--diarize-recording", "--diarize-import"].contains(command) {
+            let audioPath = CommandLine.arguments.count == 3 ? CommandLine.arguments[2] : nil
+            DiarizationCommand.run(audioPath: audioPath, available: canDiarize, streaming: command == "--diarize-import")
+        }
         if CommandLine.arguments.dropFirst().first == "--trash-history-entry" {
             do {
                 try trashHistoryEntry()
@@ -142,7 +150,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         let support = try Self.appSupportDirectory()
         let previousSupport = Self.isBeta ? try Self.appSupportDirectory(named: "Transcribo") : nil
         try fileManager.createDirectory(at: support, withIntermediateDirectories: true)
-        recorder = try RecordingController(support: support, previousSupport: previousSupport, titleForRecording: { [weak self] date in
+        recorder = try RecordingController(support: support, previousSupport: previousSupport, liveSpeakersAvailable: Self.canDiarize, titleForRecording: { [weak self] date in
             let style = Date.FormatStyle(date: .abbreviated, time: .shortened)
                 .locale(Locale(identifier: self?.interfaceLanguage ?? "en"))
             return self?.tr("Lecture {date}", ["date": date.formatted(style)]) ?? date.formatted(style)
@@ -162,6 +170,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         environment["TRANSCRIBER_DESKTOP_TOKEN"] = sessionToken
         environment["TRANSCRIBER_DESKTOP_EXECUTABLE"] = Bundle.main.executableURL?.path
         environment["TRANSCRIBO_CHANNEL"] = Self.isBeta ? "beta" : "stable"
+        environment["TRANSCRIBO_CAN_DIARIZE"] = Self.canDiarize ? "1" : "0"
         environment["TRANSCRIPTION_ENGINE"] = "mlx"
         environment["HF_HUB_DISABLE_TELEMETRY"] = "1"
         environment["HF_HUB_DISABLE_IMPLICIT_TOKEN"] = "1"
@@ -295,9 +304,14 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
         )
     }
 
-    private func saveNemotronTranscript(id: String, text: String) async throws {
+    private struct SavedNemotronTranscript: Encodable {
+        let text: String
+        let words: [WordTiming]
+    }
+
+    private func saveNemotronTranscript(id: String, text: String, words: [WordTiming]) async throws {
         try await postToLibrary("api/library/\(id)/nemotron-transcript",
-                                body: JSONEncoder().encode(["text": text]),
+                                body: JSONEncoder().encode(SavedNemotronTranscript(text: text, words: words)),
                                 fallback: "Could not save the transcript.")
     }
 
@@ -333,6 +347,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
     private struct NemotronJob: Decodable {
         let id: String
         let language: String
+        let distinguishSpeakers: Bool?
     }
 
     private struct NemotronUpdate: Encodable {
@@ -379,8 +394,10 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                         if !recorder.fileModelBusy { break }
                         try await Task.sleep(for: .milliseconds(400))
                     }
-                    let result = try await recorder.transcribeImport(input, language: job.language) { percent, partial in
-                        try await self.waitForNemotronQueue(report, update: NemotronUpdate(percent: percent, text: partial))
+                    let result = try await recorder.transcribeImport(
+                        input, language: job.language, includeTimings: job.distinguishSpeakers == true
+                    ) { percent, partial, words in
+                        try await self.waitForNemotronQueue(report, update: NemotronUpdate(percent: percent, text: partial, words: words))
                     }
                     let update = NemotronUpdate(status: "completed", percent: 100, text: result.text, words: result.words)
                     _ = try await nemotronRequest(report, update: update)
@@ -540,7 +557,7 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
                     replyHandler(nil, error.localizedDescription)
                 }
             }
-        case "recordingState", "setLiveEnabled", "setRecordingLanguage", "prepareRecordingModel", "downloadNemotron",
+        case "recordingState", "downloadSpeakerModel", "setQuickLive", "setLiveEnabled", "setLiveSpeakers", "setRecordingLanguage", "prepareRecordingModel", "downloadNemotron",
              "startRecording", "pauseRecording", "resumeRecording", "stopRecording":
             guard let recorder else {
                 replyHandler(nil, "Recording is unavailable.")
@@ -549,7 +566,11 @@ final class Transcribo: NSObject, NSApplicationDelegate, WKNavigationDelegate, W
             Task {
                 do {
                     switch action {
+                    case "recordingState": recorder.refreshModelStatus()
+                    case "downloadSpeakerModel": try await recorder.downloadSpeakerModel(value)
+                    case "setQuickLive": try await recorder.setQuickLive(value == "on")
                     case "setLiveEnabled": recorder.setLiveEnabled(value == "on")
+                    case "setLiveSpeakers": recorder.setLiveSpeakers(value == "on")
                     case "setRecordingLanguage": try recorder.setRecordingLanguage(value)
                     case "prepareRecordingModel": try await recorder.prepareModel()
                     case "downloadNemotron": try await recorder.downloadModel()

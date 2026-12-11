@@ -302,6 +302,177 @@ class ExportApiTests(unittest.TestCase):
             with patch.object(self.module, "library", None):
                 self.assertEqual(self.client.get(url + "/search?q=nuova").status_code, 404)
 
+    def test_stable_desktop_features_follow_mac_capabilities(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        settings = self.module.DesktopSettings(self.outputs.parent / "settings.json", set(self.module.LANGUAGE_OPTIONS))
+        for supported in (False, True):
+            with self.subTest(supported=supported), patch.multiple(
+                self.module, library=library, desktop_settings=settings, BETA_CHANNEL=False,
+                DESKTOP_EXECUTABLE="/Transcribo", SPEAKER_DETECTION_SUPPORTED=supported,
+            ):
+                page = self.client.get("/").get_data(as_text=True)
+                for control in ("toggleLectureHistorySidebar", "lecturePartNavigator", "lectureSpeakerButton"):
+                    self.assertIn(f'id="{control}"', page)
+                for control in ("fileSpeakers", "quickLive", "liveSpeakers", "previewSpeakers"):
+                    self.assertEqual(f'id="{control}"' in page, supported, control)
+
+    def test_unmatched_speaker_analysis_preserves_existing_names_and_turns(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        entry_id = "e" * 32
+        source = {"texts": ["Hello"], "language": "en", "title": "Interview"}
+        cues = [[{"from": 0, "to": 5, "start": 0.1, "end": 0.8, "speaker": 1}]]
+        library.save_document(entry_id, source, created_at=1, model="Nemotron", cues=cues,
+                              speakers={"1": "Alice"}, speaker_profile="Low")
+        parts = library.parts(library.entry(entry_id), source)
+        self.manager.speaker_jobs[entry_id] = {"status": "running", "progress": 0}
+        with patch.object(self.module, "library", library), patch.object(
+            self.module, "detect_speaker_turns", return_value=([{"speaker": "other", "start": 3, "end": 4}], [0.0]),
+        ):
+            self.module.analyze_speakers(entry_id, parts, [], {0: self.outputs / "recording.wav"})
+        entry = library.entry(entry_id)
+        self.assertEqual(library.speaker_labels(entry), {"1": "Alice"})
+        self.assertEqual(library.cues(entry), cues)
+        self.assertEqual(library.speaker_profile(entry), "Low")
+        self.assertEqual(self.manager.speaker_jobs[entry_id]["status"], "failed")
+
+    def test_import_speakers_are_visible_before_completion_and_shared_by_merged_parts(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        ready = threading.Event()
+        release = threading.Event()
+        turns = [{"speaker": "a", "start": 0, "end": 1}, {"speaker": "b", "start": 1, "end": 2},
+                 {"speaker": "b", "start": 2, "end": 3}, {"speaker": "a", "start": 3, "end": 4}]
+
+        def detect(_, media, count, work_dir, *, stream, on_progress):
+            stream.offsets = [0, 2]
+            stream.turns = turns[:2]
+            on_progress(40)
+            ready.set()
+            release.wait(3)
+            return turns, [0, 2]
+
+        previews = []
+
+        def decode(_audio, **kwargs):
+            ready.wait(3)
+            kwargs["on_words"]([{"word": "Ciao", "startTime": 0.1, "endTime": 0.5},
+                                {"word": "Salve", "startTime": 1.1, "endTime": 1.5}])
+            kwargs["on_update"]("Ciao Salve", 60)
+            previews.append(self.manager.snapshot()["jobs"][len(previews)])
+            release.set()
+            return "Ciao Salve"
+
+        self.manager.service.transcribe_prepared.side_effect = decode
+        with patch.multiple(self.module, library=library, BETA_CHANNEL=False, SPEAKER_DETECTION_SUPPORTED=True,
+                            DESKTOP_EXECUTABLE="/Transcribo"), patch.object(
+            self.module, "describe_media", return_value=("video", "video/mp4"),
+        ), patch("speaker_audio.detect_speaker_turns", side_effect=detect) as detection:
+            response = self.client.post("/api/jobs", data={
+                "files": [(io.BytesIO(b"video"), "A.mp4"), (io.BytesIO(b"video"), "B.mp4")],
+                "distinguish_speakers": "true", "merge_requested": "true", "model": "Turbo",
+            })
+            self.assertEqual(response.status_code, 201)
+            for item in response.json["jobs"]:
+                self.finish(self.manager.jobs[item["id"]])
+            detection.assert_called_once()
+            self.assertEqual(previews[0]["speaker_progress"], 40)
+            self.assertEqual([[cue["speaker"] for cue in part["cues"]] for part in previews], [[1, 2], [2, 1]])
+            entry = library.entry(response.json["group_id"])
+            self.assertFalse(entry["has_audio"])
+            self.assertEqual(library.speaker_profile(entry), "Fast32")
+            self.assertEqual(library.speaker_labels(entry), {"1": "Speaker 1", "2": "Speaker 2"})
+            self.assertEqual(library.cues(entry), [preview["cues"] for preview in previews])
+            self.assertFalse(self.manager.import_analyses)
+
+    def test_missing_speaker_model_keeps_the_file_transcript(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        with patch.multiple(self.module, library=library, BETA_CHANNEL=False, SPEAKER_DETECTION_SUPPORTED=True,
+                            DESKTOP_EXECUTABLE="/Transcribo"), patch(
+            "speaker_audio.detect_speaker_turns", side_effect=OSError("offline"),
+        ), self.assertLogs(level="ERROR"):
+            result = self.client.post("/api/jobs", data={
+                "files": (io.BytesIO(b"audio"), "Lezione.wav"), "distinguish_speakers": "true",
+            })
+            job = self.manager.jobs[result.json["jobs"][0]["id"]]
+            self.finish(job)
+            self.assertEqual(job.status, "completed")
+            self.assertTrue(job.speaker_failed)
+            self.assertEqual(library.transcript(library.entry(job.id))["texts"], [job.transcript])
+
+    def test_speakers_are_analyzed_across_saved_parts_and_renamed_in_exports(self):
+        library = self.module.LectureLibrary(self.outputs.parent / "lectures")
+        entry_id = "d" * 32
+        url = f"/api/library/{entry_id}"
+        source = {"title": "Consultation", "language": "en", "merged": True, "texts": ["Hello, doctor. Yes.", "Thank you."]}
+        cues = [
+            [{"from": 0, "to": 19, "start": 0.1, "end": 1.8}],
+            [{"from": 0, "to": 10, "start": 0.1, "end": 0.9}],
+        ]
+        words = [
+            [{"from": 0, "to": 14, "start": 0.1, "end": 0.9}, {"from": 15, "to": 19, "start": 1.2, "end": 1.8}],
+            cues[1],
+        ]
+        # Use the actual character bounds to include punctuation in each turn.
+        words[0][0]["to"] = source["texts"][0].index(" Yes.")
+        words[0][1]["from"] = source["texts"][0].index("Yes.")
+        words[0][1]["to"] = cues[0][0]["to"] = len(source["texts"][0])
+        library.save_document(entry_id, source, created_at=1, model="Turbo", cues=cues, word_cues=words)
+        for index, name in enumerate(("dialogue.mp4", "conclusion.mp3")):
+            path = self.outputs / name
+            path.write_bytes(b"synthetic test media")
+            library.archive_media(entry_id, index, path, name, "video" if index == 0 else "audio", "video/mp4")
+        archive = library.publish_to_finder(entry_id, self.outputs, part_heading="Part {number}")
+        started = threading.Event()
+        finish = threading.Event()
+
+        def detect(_, media, part_count, work_dir, *, on_progress):
+            assert list(media) == [0, 1]
+            assert part_count == 2 and work_dir == self.uploads
+            on_progress(54)
+            started.set()
+            assert finish.wait(3)
+            return [
+                {"speaker": "voice-a", "start": 0, "end": 1},
+                {"speaker": "voice-b", "start": 1.1, "end": 2},
+                {"speaker": "voice-a", "start": 3, "end": 4},
+            ], [0.0, 3.0]
+
+        with patch.multiple(self.module, library=library, BETA_CHANNEL=False, SPEAKER_DETECTION_SUPPORTED=True,
+                            DESKTOP_EXECUTABLE="/Transcribo", detect_speaker_turns=detect):
+            endpoint = url + "/speakers"
+            response = self.client.post(endpoint)
+            self.assertEqual(response.status_code, 202)
+            self.assertEqual(response.json["progress"], 0)
+            try:
+                self.assertTrue(started.wait(2))
+                self.assertEqual(self.client.get(endpoint).json["status"], "running")
+                self.assertEqual(self.client.get(endpoint).json["progress"], 54)
+                self.assertEqual(self.client.post(endpoint).status_code, 202)
+                self.assertEqual(self.client.delete(url).status_code, 409)
+            finally:
+                finish.set()
+                with self.manager.changed:
+                    self.assertTrue(self.manager.changed.wait_for(
+                        lambda: self.manager.speaker_jobs.get(entry_id, {}).get("status") != "running", 3))
+            self.assertEqual(self.client.get(endpoint).json["status"], "completed")
+            self.assertEqual(self.client.get(endpoint).json["progress"], 100)
+            detail = self.client.get(url).json
+            self.assertEqual(detail["speaker_analysis"]["profile"], "Fast32")
+            self.assertEqual(detail["speakers"], {"1": "Speaker 1", "2": "Speaker 2"})
+            self.assertEqual([[cue["speaker"] for cue in part["cues"]] for part in detail["parts"]], [[1, 2], [1]])
+            self.assertEqual([part["text"] for part in detail["parts"]], source["texts"])
+            self.assertEqual(self.client.patch(endpoint, json={"speaker": 1, "name": "\n"}).status_code, 400)
+            response = self.client.patch(endpoint, json={"speaker": 1, "name": "Doctor <A>"})
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(self.client.get(url).json["speakers"]["1"], "Doctor <A>")
+            self.assertEqual(library.speaker_labels(library.entry(entry_id))["1"], "Doctor <A>")
+            self.assertIn("Doctor <A>: Hello, doctor.", (archive / "Consultation.txt").read_text())
+            with self.client.get(url + "/transcript?format=html") as download:
+                self.assertIn("Doctor &lt;A&gt;", download.get_data(as_text=True))
+            with patch.object(self.module, "SPEAKER_DETECTION_SUPPORTED", False):
+                self.assertFalse(self.client.get(endpoint).json["available"])
+                self.assertEqual(self.client.post(endpoint).status_code, 409)
+                self.assertEqual(self.client.get(url).json["speakers"]["1"], "Doctor <A>")
+
     def test_bookmarks_persist_and_can_be_renamed_after_recording(self):
         entry_id = "c" * 32
         library = self.module.LectureLibrary(self.outputs.parent / "lectures")

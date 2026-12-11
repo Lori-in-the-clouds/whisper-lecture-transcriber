@@ -12,6 +12,7 @@ from threading import RLock
 
 from finder_archive import archive_name, archive_root, copy_media, next_file, owned_directory, rename_directory, reserve_directory
 from transcript_export import render_transcript
+from speaker_diarization import assign_speakers
 from transcript_review import retime_edited_text
 from transcript_timing import timed_cues
 
@@ -32,6 +33,7 @@ class LectureLibrary:
         self.directory = directory
         self.archive_folder = archive_folder
         self.finder_lock = RLock()
+        self.document_lock = RLock()
 
     @staticmethod
     def _read_json(path: Path) -> dict:
@@ -135,7 +137,7 @@ class LectureLibrary:
             manifest = directory / "finder.json"
             record = self._read_json(manifest)
             destination = owned_directory(entry_id, record)
-            source = self.transcript(entry) if entry["has_transcript"] else None
+            source = self.export_source(entry) if entry["has_transcript"] else None
             media = self.media(entry_id)
             if not source and not media:
                 return None
@@ -186,12 +188,37 @@ class LectureLibrary:
         (directory / "media.json").unlink(missing_ok=True)
 
     def save_document(self, entry_id: str, source: dict, *, created_at: float, model: str,
-                      cues: list[list[dict]] | None = None) -> None:
+                      cues: list[list[dict]] | None = None,
+                      word_cues: list[list[dict]] | None = None,
+                      speakers: dict[str, str] | None = None, speaker_profile: str | None = None) -> None:
         directory = self.directory / entry_id
         directory.mkdir(parents=True, exist_ok=True)
-        metadata = {key: source[key] for key in ("title", "language")}
-        metadata.update(created_at=created_at, model=model, source=source, cues=cues or [])
-        write_atomic(directory / "document.json", json.dumps(metadata, ensure_ascii=False))
+        with self.document_lock:
+            path = directory / "document.json"
+            previous = self._read_json(path)
+            metadata = {key: source[key] for key in ("title", "language")}
+            timings = cues or []
+            metadata.update(created_at=created_at, model=model, source=source, cues=timings)
+            if word_cues is None:
+                previous_texts = previous.get("source", {}).get("texts", [])
+                previous_cues = previous.get("word_cues", [])
+                if not previous and (live := directory / "live.txt").is_file():
+                    previous_texts = [live.read_text(encoding="utf-8").strip()]
+                    previous_cues = [self._live_cues(directory, group_words=False)]
+                word_cues = [previous_cues[index] if index < len(previous_cues)
+                             and index < len(previous_texts) and text == previous_texts[index] else []
+                             for index, text in enumerate(source["texts"])]
+            if any(word_cues):
+                metadata["word_cues"] = word_cues
+            annotated = [cue for part in timings for cue in part if cue.get("speaker") or cue.get("uncertain")]
+            if annotated:
+                profile = speaker_profile or previous.get("speaker_profile")
+                if profile in {"Low", "Fast32"}:
+                    metadata["speaker_profile"] = profile
+                labels = previous.get("speakers", {}) if speakers is None else speakers
+                numbers = sorted({cue["speaker"] for cue in annotated if cue.get("speaker")})
+                metadata["speakers"] = {str(number): labels.get(str(number), f"Speaker {number}") for number in numbers}
+            write_atomic(path, json.dumps(metadata, ensure_ascii=False))
 
     def transcript(self, entry: dict) -> dict | None:
         directory = self.directory / entry["id"]
@@ -210,12 +237,35 @@ class LectureLibrary:
         document = self._read_json(directory / "document.json")
         if document:
             return document.get("cues", [])
+        return [self._live_cues(directory)]
+
+    @staticmethod
+    def _live_cues(directory: Path, *, group_words: bool = True) -> list[dict]:
         try:
             text = (directory / "live.txt").read_text(encoding="utf-8").strip()
             words = json.loads((directory / "live-words.json").read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return []
-        return [timed_cues(text, words)] if isinstance(words, list) else []
+        return timed_cues(text, words, group_words=group_words) if isinstance(words, list) else []
+
+    @staticmethod
+    def _normalized_cues(raw: str, cues: list[dict]) -> list[dict]:
+        length = len(raw.strip())
+        offset = len(raw) - len(raw.lstrip())
+        return [{**cue, "from": cue["from"] - offset, "to": cue["to"] - offset} for cue in cues
+                if 0 <= cue["from"] - offset < cue["to"] - offset <= length]
+
+    def word_cues(self, entry: dict, *, normalized: bool = False, source: dict | None = None) -> list[list[dict]]:
+        directory = self.directory / entry["id"]
+        document = self._read_json(directory / "document.json")
+        words = document.get("word_cues", []) if document else [self._live_cues(directory, group_words=False)]
+        if not normalized:
+            return words
+        source = source if source is not None else self.transcript(entry)
+        if not source:
+            return []
+        return [self._normalized_cues(raw, words[index]) if index < len(words) else []
+                for index, raw in enumerate(source["texts"])]
 
     def parts(self, entry: dict, source: dict) -> list[dict]:
         timings = self.cues(entry)
@@ -223,15 +273,79 @@ class LectureLibrary:
         parts = []
         for index, raw in enumerate(source["texts"]):
             text = raw.strip()
-            offset = len(raw) - len(raw.lstrip())
-            cues = []
-            if index < len(timings):
-                for cue in timings[index]:
-                    start, end = cue["from"] - offset, cue["to"] - offset
-                    if 0 <= start < end <= len(text):
-                        cues.append({**cue, "from": start, "to": end})
+            cues = self._normalized_cues(raw, timings[index]) if index < len(timings) else []
             parts.append({"text": text, "cues": cues, "language": languages[index]})
         return parts
+
+    def speaker_labels(self, entry: dict) -> dict[str, str]:
+        document = self._read_json(self.directory / entry["id"] / "document.json")
+        return document.get("speakers", {})
+
+    def finalize_live_speakers(self, entry: dict) -> None:
+        if not entry["is_recording"] or entry["status"] not in {"completed", "interrupted"}:
+            return
+        directory = self.directory / entry["id"]
+        with self.document_lock:
+            if (directory / "document.json").is_file() or not (directory / "live-speakers.json").is_file():
+                return
+            live = self._read_json(directory / "live-speakers.json")
+            turns = live.get("turns")
+            source = self.transcript(entry)
+            if not isinstance(turns, list) or not turns or not source:
+                return
+            words = self.word_cues(entry, normalized=True, source=source)
+            if not any(words):
+                return
+            cues, labels = assign_speakers(words, turns, texts=source["texts"],
+                                           smooth_live_gaps=live.get("profile") == "Low")
+            if cues is not words and labels:
+                self.save_speakers(entry, cues, labels, speaker_profile=live.get("profile"))
+
+    def speaker_profile(self, entry: dict) -> str | None:
+        return self._read_json(self.directory / entry["id"] / "document.json").get("speaker_profile")
+
+    def has_speaker_analysis(self, entry: dict) -> bool:
+        return "speakers" in self._read_json(self.directory / entry["id"] / "document.json")
+
+    def save_speakers(self, entry: dict, cues_by_part: list[list[dict]], speakers: dict[str, str],
+                      *, speaker_profile: str | None = None) -> None:
+        with self.document_lock:
+            source = self.transcript(entry)
+            if not source or len(cues_by_part) != len(source["texts"]):
+                raise ValueError("Transcript not found.")
+            raw_cues = []
+            for raw, cues in zip(source["texts"], cues_by_part):
+                offset = len(raw) - len(raw.lstrip())
+                raw_cues.append([{**cue, "from": cue["from"] + offset, "to": cue["to"] + offset} for cue in cues])
+            labels = {**speakers, **self.speaker_labels(entry)}
+            self.save_document(entry["id"], source, created_at=entry["created_at"],
+                               model=entry["model"], cues=raw_cues, speakers=labels, speaker_profile=speaker_profile)
+
+    def rename_speaker(self, entry: dict, speaker: int, name: str) -> dict[str, str]:
+        if not isinstance(name, str) or not name.strip() or len(name.strip()) > 80 or re.search(r"[\x00-\x1f\x7f]", name):
+            raise ValueError("Enter a speaker name between 1 and 80 characters.")
+        directory = self.directory / entry["id"]
+        with self.document_lock:
+            path = directory / "document.json"
+            document = self._read_json(path)
+            labels = document.get("speakers", {})
+            if type(speaker) is not int or str(speaker) not in labels:
+                raise ValueError("Speaker not found.")
+            labels[str(speaker)] = name.strip()
+            write_atomic(path, json.dumps(document, ensure_ascii=False))
+            return labels
+
+    def export_source(self, entry: dict, source: dict | None = None) -> dict | None:
+        source = source if source is not None else self.transcript(entry)
+        if not source:
+            return source
+        document = self._read_json(self.directory / entry["id"] / "document.json")
+        if "speakers" not in document:
+            return source
+        timings = document.get("cues", [])
+        return {**source, "speakers": document["speakers"],
+                "speaker_cues": [self._normalized_cues(raw, timings[index]) if index < len(timings) else []
+                                 for index, raw in enumerate(source["texts"])]}
 
     def edit_transcript(self, entry: dict, changes: list[tuple[int, str, str]]) -> bool:
         source = self.transcript(entry)
@@ -244,12 +358,17 @@ class LectureLibrary:
             return False
         timings = self.cues(entry)
         timings.extend([] for _ in range(len(parts) - len(timings)))
+        word_cues = self.word_cues(entry)
+        word_cues.extend([] for _ in range(len(parts) - len(word_cues)))
         for index, _, replacement in changes:
             current = parts[index]
             updated = replacement.strip()
             timings[index] = retime_edited_text(current["text"], updated, current["cues"])
+            word_cues[index] = retime_edited_text(current["text"], updated,
+                                                self._normalized_cues(source["texts"][index], word_cues[index]))
             source["texts"][index] = updated
-        self.save_document(entry["id"], source, created_at=entry["created_at"], model=entry["model"], cues=timings)
+        self.save_document(entry["id"], source, created_at=entry["created_at"], model=entry["model"],
+                           cues=timings, word_cues=word_cues)
         return True
 
     @staticmethod

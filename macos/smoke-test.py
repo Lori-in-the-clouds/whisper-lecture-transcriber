@@ -42,6 +42,9 @@ def check_backend(base: str, token: str, folder: Path, audio: Path | None, archi
     assert b'id="lectureProgressBar"' in page and b'id="queuePlayback"' in page
     assert b'id="lectureDownloadMenu"' in page and b"Follow playback" not in page
     assert b'topbar-rounded' in page
+    for control in ("toggleLectureHistorySidebar", "lecturePartNavigator", "lectureSpeakerButton",
+                    "previewSpeakers", "liveSpeakers", "fileSpeakers", "quickLive"):
+        assert f'id="{control}"'.encode() in page, control
     for control in ("historySearch", "toggleLectureSearch", "toggleLectureEdit", "markRecording"):
         assert f'id="{control}"'.encode() in page
     for path in ("/static/app.js", "/static/desktop.js", "/static/desktop.css", "/static/lectures.js",
@@ -117,6 +120,8 @@ def main() -> None:
         assert "/beta-updates/" in bundle["SUFeedURL"]
     else:
         assert bundle["CFBundleVersion"] == bundle["CFBundleShortVersionString"]
+        assert bundle["CFBundleIdentifier"] == "io.github.lori-in-the-clouds.transcribo"
+        assert "/releases/latest/download/appcast.xml" in bundle["SUFeedURL"]
     assert bundle["SUFeedURL"].startswith("https://") and bundle["SUFeedURL"].endswith("/appcast.xml")
     assert len(base64.b64decode(bundle["SUPublicEDKey"], validate=True)) == 32
     assert bundle["SUEnableAutomaticChecks"] and not bundle["SUAllowsAutomaticUpdates"]
@@ -147,6 +152,8 @@ def main() -> None:
             "TRANSCRIPTION_ENGINE": "mlx",
             "HF_HUB_OFFLINE": "1",
             "TRANSCRIBO_CHANNEL": "beta" if beta else "stable",
+            "TRANSCRIBER_DESKTOP_EXECUTABLE": str(contents / "MacOS" / "Transcribo"),
+            "TRANSCRIBO_CAN_DIARIZE": "1",
         }
         with (root / "backend.log").open("w+") as log, subprocess.Popen(
             [contents / "MacOS" / "transcribo-backend"], cwd=root, env=env,

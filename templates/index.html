@@ -5,11 +5,16 @@
 {%- endmacro -%}
 {% macro playback(id, audio_id) %}
   <div class="media-playback is-hidden" id="{{ id }}">
-    <label class="media-parts is-hidden"><span data-i18n="Transcript part">{{ tr("Transcript part") }}</span><select></select></label>
+    <label class="media-parts is-hidden"><span data-i18n="Transcript part">{{ tr("Transcript part") }}</span><select aria-label="{{ tr("Transcript part") }}" data-i18n-aria-label="Transcript part"></select></label>
     <video class="is-hidden" controls playsinline preload="metadata" aria-label="{{ tr("Lesson video") }}" data-i18n-aria-label="Lesson video"></video>
     <audio class="is-hidden" id="{{ audio_id }}" controls preload="metadata" aria-label="{{ tr("Lecture recording") }}" data-i18n-aria-label="Lecture recording"></audio>
     <p class="media-error is-hidden" role="status" data-i18n="This media cannot be played here.">{{ tr("This media cannot be played here.") }}</p>
   </div>
+{% endmacro %}
+{% macro close_history_button() %}
+  <button type="button" class="history-close" id="closeLectureHistory" aria-label="{{ tr("Close history") }}" data-i18n-aria-label="Close history" title="{{ tr("Close history") }}" data-i18n-title="Close history" autofocus>
+    <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
+  </button>
 {% endmacro %}
 {% macro guide_card(icon, title, steps) -%}
   <section class="guide-card">
@@ -52,11 +57,20 @@
       <section class="transcript-panel" id="queuePreview">
         <div class="transcript-toolbar">
           <div><span class="section-label" data-i18n="LIVE TRANSCRIPT">{{ tr("LIVE TRANSCRIPT") }}</span><h1 id="previewTitle" data-i18n="No audio selected">{{ tr("No audio selected") }}</h1></div>
-          <div class="transcript-actions"><button id="stopCurrent" class="stop-button is-hidden" data-i18n="Stop transcription">{{ tr("Stop transcription") }}</button><div id="downloadCurrent" class="is-hidden"></div></div>
+          <div class="transcript-actions">
+            {% if preferences and file_speakers %}
+            <button type="button" class="secondary-button review-action is-hidden" id="previewSpeakers" data-i18n="Distinguish speakers · Fast32">{{ tr("Distinguish speakers · Fast32") }}</button>
+            {% endif %}
+            <button id="stopCurrent" class="stop-button is-hidden" data-i18n="Stop transcription">{{ tr("Stop transcription") }}</button><div id="downloadCurrent" class="is-hidden"></div>
+          </div>
         </div>
         <div class="phase-progress" id="phaseProgress">
           <div class="phase-row"><span data-i18n="Preprocessing">{{ tr("Preprocessing") }}</span><div><i id="preprocessingBar"></i></div><b id="preprocessingLabel">0%</b></div>
           <div class="phase-row"><span data-i18n="Transcription">{{ tr("Transcription") }}</span><div><i id="transcriptionBar"></i></div><b id="transcriptionLabel">0%</b></div>
+          {% if file_speakers %}
+          <div class="phase-row is-hidden" id="fileSpeakerProgress"><span data-i18n="Voices · Fast32">{{ tr("Voices · Fast32") }}</span><div><i id="fileSpeakerBar"></i></div><b id="fileSpeakerPercent">0%</b></div>
+          <p id="fileSpeakerError" role="status" class="is-hidden" data-i18n="Could not distinguish speakers. Try again.">{{ tr("Could not distinguish speakers. Try again.") }}</p>
+          {% endif %}
         </div>
         {% if preferences %}{{ playback("queuePlayback", "queueAudio") }}{% endif %}
         <div class="live-stage">
@@ -152,6 +166,10 @@
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg>
               <span data-i18n="Bookmarks">{{ tr("Bookmarks") }}</span><small class="review-count" id="lectureBookmarkCount"></small>
             </button>
+            <button type="button" class="review-action is-hidden" id="lectureSpeakerButton">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m5 8v-2a4 4 0 0 0-3-3.9"/></svg>
+              <span>{{ tr("Distinguish speakers") }}</span><small class="review-count" id="lectureSpeakerProfile"></small>
+            </button>
             <div class="review-edit-actions is-hidden" id="lectureEditActions">
               <button type="button" class="review-action" id="cancelLectureEdit" data-i18n="Cancel">{{ tr("Cancel") }}</button>
               <button type="submit" class="review-action review-save" id="saveLectureEdit" form="lectureEditForm" data-i18n="Save">{{ tr("Save") }}</button>
@@ -164,12 +182,17 @@
             <button type="button" class="review-action review-step" id="nextLectureMatch" aria-label="{{ tr("Next match") }}" data-i18n-aria-label="Next match">↓</button>
           </div>
           <div class="review-bookmarks is-hidden" id="lectureBookmarks"></div>
+          <div class="speaker-analysis is-hidden" id="lectureSpeakerAnalysis">
+            <progress id="lectureSpeakerProgress" class="is-hidden" max="100" aria-label="{{ tr("Speaker analysis") }}" data-i18n-aria-label="Speaker analysis"></progress>
+            <p id="lectureSpeakerStatus" role="status"></p>
+          </div>
           <p id="lectureReviewError" class="form-error" role="status"></p>
         </div>
         <div class="lecture-body">
           <p id="lectureEmpty" class="lecture-empty"></p>
           <article id="lectureTranscript" class="lecture-transcript is-hidden" tabindex="0" aria-label="{{ tr("Lecture transcript") }}" data-i18n-aria-label="Lecture transcript"></article>
           <form id="lectureEditForm" class="lecture-transcript lecture-edit-form is-hidden" aria-label="{{ tr("Edit transcript") }}" data-i18n-aria-label="Edit transcript"></form>
+          <nav id="lecturePartNavigator" class="part-navigator is-hidden" aria-label="{{ tr("Transcript parts") }}" data-i18n-aria-label="Transcript parts"></nav>
         </div>
         <div id="lectureDownloadMenu" class="download-options history-download-menu" popover="auto" aria-label="{{ tr("Download format") }}" data-i18n-aria-label="Download format"></div>
       </section>
@@ -179,7 +202,7 @@
         <div class="drawer-scroll">
           {% if preferences %}
           <section class="drawer-section first-section live-section" aria-labelledby="recordingLiveTitle">
-            <div class="recording-settings">
+            <div class="recording-settings recording-settings-detailed">
               <label class="live-toggle">
                 <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg></span>
                 <span>
@@ -197,6 +220,15 @@
                 </label>
                 <button type="button" id="prepareRecordingModel" class="settings-button" title="{{ tr("Manage models…") }}">{{ tr("Manage models…") }}</button>
               </div>
+              {% if file_speakers %}
+              <label class="live-toggle live-speakers-option is-hidden" id="liveSpeakersOption">
+                <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m5 8v-2a4 4 0 0 0-3-3.9"/></svg></span>
+                <span><strong id="liveSpeakersTitle" data-i18n="Distinguish speakers live">{{ tr("Distinguish speakers live") }}</strong>
+                  <small id="liveSpeakersHint"><b>Low</b> · <span data-i18n="Labels voices as you record.">{{ tr("Labels voices as you record.") }}</span></small></span>
+                <input id="liveSpeakers" type="checkbox" role="switch" aria-labelledby="liveSpeakersTitle" aria-describedby="liveSpeakersHint">
+                <span class="live-switch-track" aria-hidden="true"></span>
+              </label>
+              {% endif %}
               <p id="liveModelStatus" class="live-model-status" role="status"></p>
               <p id="recordingNotice" class="form-error" role="status"></p>
             </div>
@@ -218,6 +250,15 @@
               </select></label>
               <label class="field"><span data-i18n="Model">{{ tr("Model") }}</span><select id="model"{% if preferences %} disabled{% endif %}>{% if not preferences %}<option value="Large" data-i18n="Whisper Large (Accurate)">{{ tr("Whisper Large (Accurate)") }}</option><option value="Turbo" data-i18n="Whisper Turbo (Fast)">{{ tr("Whisper Turbo (Fast)") }}</option>{% endif %}</select></label>
             </div>
+            {% if file_speakers %}
+            <label class="live-toggle live-speakers-option file-speakers-option">
+              <span class="live-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="8" r="3"/><path d="M3 19v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m1-14a3 3 0 0 1 0 6m5 8v-2a4 4 0 0 0-3-3.9"/></svg></span>
+              <span><strong id="fileSpeakersTitle" data-i18n="Distinguish speakers">{{ tr("Distinguish speakers") }}</strong>
+                <small id="fileSpeakersHint"><b>Fast32</b> · <span data-i18n="Labels voices in audio and video files.">{{ tr("Labels voices in audio and video files.") }}</span></small></span>
+              <input id="fileSpeakers" type="checkbox" role="switch" aria-labelledby="fileSpeakersTitle" aria-describedby="fileSpeakersHint">
+              <span class="live-switch-track" aria-hidden="true"></span>
+            </label>
+            {% endif %}
             <div class="device-setting"><strong data-i18n="Processing device">{{ tr("Processing device") }}</strong><div class="segmented device-selector" id="computeDevices"><button class="active" data-value="gpu">GPU</button><button data-value="cpu">CPU</button></div>{% if preferences %}<span id="coreMLDevice" class="native-device is-hidden" data-i18n="Core ML · Automatic">{{ tr("Core ML · Automatic") }}</span>{% endif %}</div>
             {% if preferences %}<button type="button" class="settings-button is-hidden" id="batchManageModels" data-i18n="Manage models…">{{ tr("Manage models…") }}</button>{% endif %}
             <div class="option-title"><div><strong data-i18n="Audio preprocessing">{{ tr("Audio preprocessing") }}</strong><small data-i18n="Enable only for noisy recordings">{{ tr("Enable only for noisy recordings") }}</small></div><label class="switch"><input id="usePreprocessing" type="checkbox"><span></span></label></div>
@@ -278,6 +319,14 @@
           <span class="guide-chip"><span data-i18n="Italian">{{ tr("Italian") }}</span><span>⌄</span></span>
         </div>
       {% endcall %}
+      {% if file_speakers %}
+      {{ guide_card("👥", "See who is speaking", [
+        "Turn on Distinguish speakers live before you record. Low adds speaker names as you talk. Words can appear before the names.",
+        "For audio and video files, turn on Distinguish speakers in the file settings. Transcribo uses Fast32 automatically.",
+        "In History, choose Rename speakers to change a name or reanalyze the saved audio with Fast32.",
+        "For quicker live text, open Settings → Manage models and enable Faster text. Standard mode is a good choice on battery."
+      ]) }}
+      {% endif %}
       {% call guide_card("📂", "Transcribe audio you already have", [
         "Click Choose audio files or drag files into the box. Pick the language of the audio if you know it.",
         "Pick Whisper Large for accuracy, Whisper Turbo for speed, or Nemotron to use the same model as Live transcript. The first time you use a model, Transcribo needs internet to download it.",
@@ -314,15 +363,20 @@
       ]) }}
     </div>
   </dialog>
-  <dialog class="history-dialog" id="lectureHistoryDialog" aria-labelledby="lectureHistoryHeading">
+  <dialog class="history-dialog history-expanded" id="lectureHistoryDialog"
+          aria-label="{{ tr("History") }}" data-i18n-aria-label="History">
     <div class="history-layout">
       <div class="history-transcript-pane" id="historyTranscriptPane"></div>
-      <aside class="history-sidebar" aria-labelledby="lectureHistoryHeading">
+      <aside class="history-sidebar" id="lectureHistorySidebar" aria-labelledby="lectureHistoryHeading">
         <header class="history-header">
           <h2 id="lectureHistoryHeading" data-i18n="History">{{ tr("History") }}</h2>
-          <button type="button" class="history-close" id="closeLectureHistory" aria-label="{{ tr("Close history") }}" data-i18n-aria-label="Close history" title="{{ tr("Close history") }}" data-i18n-title="Close history" autofocus>
-            <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg>
-          </button>
+          <div class="history-window-actions">
+            <button type="button" class="history-close" id="toggleLectureHistorySidebar" aria-controls="lectureHistorySidebar" aria-expanded="true"
+                    aria-label="{{ tr("Hide recording list") }}" data-i18n-aria-label="Hide recording list" title="{{ tr("Hide recording list") }}" data-i18n-title="Hide recording list">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="M15 5v14"/><path class="history-sidebar-chevron" d="m8 9 3 3-3 3"/></svg>
+            </button>
+            {{ close_history_button() }}
+          </div>
         </header>
         <label class="history-search">
           <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
@@ -338,6 +392,20 @@
         </div>
       </aside>
     </div>
+  </dialog>
+  <dialog class="desktop-dialog setup-dialog" id="lectureSpeakerDialog" aria-labelledby="lectureSpeakerHeading">
+    <h2 id="lectureSpeakerHeading" data-i18n="Rename speakers">{{ tr("Rename speakers") }}</h2>
+    <p data-i18n="The name appears on every line from this speaker and in exports.">{{ tr("The name appears on every line from this speaker and in exports.") }}</p>
+    <form id="lectureSpeakerForm">
+      <label class="field"><span data-i18n="Speaker">{{ tr("Speaker") }}</span><select id="lectureSpeakerSelect" required></select></label>
+      <label class="field"><span data-i18n="Speaker name">{{ tr("Speaker name") }}</span><input id="lectureSpeakerName" maxlength="80" required></label>
+      <p class="form-error" id="lectureSpeakerError" role="status"></p>
+      <div class="settings-actions setup-footer">
+        <button type="button" class="settings-button speaker-retry" id="reanalyzeLectureSpeakers" data-i18n="Reanalyze with Fast32">{{ tr("Reanalyze with Fast32") }}</button>
+        <button type="button" class="settings-button" id="cancelLectureSpeaker" data-i18n="Cancel">{{ tr("Cancel") }}</button>
+        <button type="submit" class="settings-button setup-primary" id="saveLectureSpeaker" data-i18n="Save">{{ tr("Save") }}</button>
+      </div>
+    </form>
   </dialog>
   <dialog class="desktop-dialog setup-dialog" id="trashLectureDialog" aria-labelledby="trashLectureHeading" aria-describedby="trashLectureDescription">
     <h2 id="trashLectureHeading" data-i18n="Move lecture to Trash?">{{ tr("Move lecture to Trash?") }}</h2>
@@ -391,6 +459,32 @@
       </label>
       {% endfor %}
     </div>
+    {% if file_speakers %}
+    <section class="voice-models" aria-labelledby="voiceModelsHeading">
+      <h3 id="voiceModelsHeading" data-i18n="Speaker detection">{{ tr("Speaker detection") }}</h3>
+      <p data-i18n="Transcribo picks the right model automatically. Download it now to work offline.">{{ tr("Transcribo picks the right model automatically. Download it now to work offline.") }}</p>
+      <div class="voice-model-list">
+        {% for profile, description in [
+          ("Low", "Microphone · Identifies speakers as you talk."),
+          ("Fast32", "Audio, video and History · Analyzes longer sections at a time.")
+        ] %}
+        <div class="voice-model-row" data-speaker-profile="{{ profile }}">
+          <span class="model-manager-copy"><strong>{{ profile }}</strong><small data-i18n="{{ description }}">{{ tr(description) }}</small></span>
+          <button type="button" class="settings-button" disabled aria-label="{{ tr("Download") }} {{ profile }}"></button>
+          <span class="model-manager-status is-hidden" role="status"></span>
+        </div>
+        {% endfor %}
+      </div>
+    </section>
+    <section class="voice-models" id="quickLiveOptions">
+      <h3 data-i18n="Live transcription speed">{{ tr("Live transcription speed") }}</h3>
+      <div class="voice-model-row">
+        <span class="model-manager-copy"><strong data-i18n="Faster text · 560 ms">{{ tr("Faster text · 560 ms") }}</strong>
+          <small id="quickLiveHint" data-i18n="Checks for new words every 560 ms instead of 1,120 ms. May use more battery and miss punctuation.">{{ tr("Checks for new words every 560 ms instead of 1,120 ms. May use more battery and miss punctuation.") }}</small></span>
+        <button type="button" id="quickLive" class="settings-button" aria-describedby="quickLiveHint" disabled></button>
+      </div>
+    </section>
+    {% endif %}
     <p id="modelManagerError" class="form-error" role="status"></p>
     <div class="settings-actions setup-footer">
       <button type="button" class="settings-button" id="cancelModelSetup" data-i18n="Cancel">{{ tr("Cancel") }}</button>

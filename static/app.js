@@ -254,6 +254,7 @@ startButton.onclick = async () => {
   form.append('preprocessing_workers', $('#preprocessWorkers .active').dataset.value);
   form.append('keep_processed_audio', $('#keepProcessed').checked);
   if ($('#keepOriginalMedia')) form.append('keep_media', $('#keepOriginalMedia').checked);
+  if ($('#fileSpeakers')?.checked) form.append('distinguish_speakers', 'true');
   form.append('merge_requested', merge);
   form.append('merge_name', $('#mergeName').value || 'merged_lectures');
   try {
@@ -305,6 +306,19 @@ let previewKey = null;
 let partScrollFrame = null;
 let navigationPartId = null;
 let navigationFrame = null;
+
+function createPartButton() {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.innerHTML = '<span class="part-line" aria-hidden="true"></span>';
+  return button;
+}
+
+function setCurrentPartButton(button, current) {
+  button.classList.toggle('active', current);
+  if (current) button.setAttribute('aria-current', 'location');
+  else button.removeAttribute('aria-current');
+}
 
 function cancelPartNavigation() {
   if (navigationFrame !== null) cancelAnimationFrame(navigationFrame);
@@ -363,12 +377,7 @@ function updateActivePart() {
       transcriptArticle.scrollTop + transcriptArticle.clientHeight >= transcriptArticle.scrollHeight - 2) {
     current = available.at(-1);
   }
-  buttons.forEach((button, index) => {
-    const active = sections[index] === current;
-    button.classList.toggle('active', active);
-    if (active) button.setAttribute('aria-current', 'location');
-    else button.removeAttribute('aria-current');
-  });
+  buttons.forEach((button, index) => setCurrentPartButton(button, sections[index] === current));
 }
 
 function scheduleActivePart() {
@@ -420,7 +429,7 @@ function renderTranscript(job, jobs) {
     if (transcriptArticle.dataset.parts !== signature || changed) {
       transcriptArticle.replaceChildren();
       partNavigator.replaceChildren();
-      parts.forEach((part, index) => {
+      parts.forEach((part) => {
         const section = document.createElement('section');
         section.className = 'transcript-part';
         section.id = `transcript-part-${part.id}`;
@@ -429,10 +438,8 @@ function renderTranscript(job, jobs) {
         body.className = 'transcript-part-body';
         section.append(heading, body);
         transcriptArticle.append(section);
-        const button = document.createElement('button');
-        button.type = 'button';
+        const button = createPartButton();
         button.setAttribute('aria-controls', section.id);
-        button.innerHTML = '<span class="part-line" aria-hidden="true"></span>';
         partNavigator.append(button);
       });
       transcriptArticle.dataset.parts = signature;
@@ -443,7 +450,7 @@ function renderTranscript(job, jobs) {
       const label = t('Part {number}', { number: index + 1 });
       const text = part.transcript || '';
       if (section.firstElementChild.textContent !== label) section.firstElementChild.textContent = label;
-      if (queuePlayback) queuePlayback.bindText(body, index, text, part.cues);
+      if (queuePlayback) queuePlayback.bindText(body, index, text, part.cues, [], part.speakers);
       else {
         const localized = localizeTranscriptText(text);
         if (body.textContent !== localized) body.textContent = localized;
@@ -457,7 +464,7 @@ function renderTranscript(job, jobs) {
     });
   } else {
     delete transcriptArticle.dataset.parts;
-    if (queuePlayback) queuePlayback.bindText(transcriptArticle, 0, job?.transcript || '', job?.cues);
+    if (queuePlayback) queuePlayback.bindText(transcriptArticle, 0, job?.transcript || '', job?.cues, [], job?.speakers);
     else {
       const text = localizeTranscriptText(job?.transcript || '');
       if (transcriptArticle.textContent !== text) transcriptArticle.textContent = text;
@@ -558,6 +565,7 @@ function statusText(job) {
   if (job.status === 'preprocessing') return `${t('Preprocessing')} · ${Math.round(job.preprocessing_progress)}%`;
   if (job.status === 'ready') return t('Ready for transcription');
   if (job.status === 'transcribing') {
+    if (job.phase === 'speakers') return t('Fast32 · Distinguishing speakers… {percent}%', { percent: job.speaker_progress });
     if (job.model === 'Nemotron') return t('Transcribing with Nemotron · {percent}%', { percent: Math.round(job.transcription_progress) });
     return `${t(job.device_fallback ? 'GPU unavailable · CPU fallback' : 'Transcribing')} · ${Math.round(job.transcription_progress)}%`;
   }
@@ -796,6 +804,10 @@ function renderState(state) {
 
 function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.merged_outputs) {
   const stop = $('#stopCurrent');
+  const speakers = $('#previewSpeakers');
+  speakers?.classList.add('is-hidden');
+  $('#fileSpeakerProgress')?.classList.add('is-hidden');
+  $('#fileSpeakerError')?.classList.add('is-hidden');
   const previewTitle = $('#previewTitle');
   previewTitle.classList.toggle('file-title', Boolean(job));
   if (job) previewTitle.tabIndex = 0;
@@ -820,6 +832,15 @@ function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.mer
   const groupJobs = isMerge ? jobs.filter((item) => item.group_id === job.group_id) : [];
   const activeJob = isMerge ? groupJobs.find((item) => activeStatuses.includes(item.status)) : job;
   const displayJob = activeJob || job;
+  if (displayJob.distinguish_speakers && $('#fileSpeakerProgress')) {
+    if (displayJob.speaker_failed) $('#fileSpeakerError').classList.remove('is-hidden');
+    else if (activeStatuses.includes(displayJob.status)) {
+      $('#fileSpeakerProgress').classList.remove('is-hidden');
+      const percent = `${displayJob.speaker_progress}%`;
+      $('#fileSpeakerBar').style.width = percent;
+      $('#fileSpeakerPercent').textContent = percent;
+    }
+  }
   activeStopId = activeJob?.id || null;
   document.body.classList.toggle('preview-paused', ['pausing', 'paused'].includes(activeJob?.status));
   document.body.classList.toggle('is-transcribing', activeStatuses.includes(activeJob?.status));
@@ -841,6 +862,10 @@ function renderPreview(job, jobs = lastState.jobs, mergedOutputs = lastState.mer
   const download = $('#downloadCurrent');
   const outputFile = isMerge ? mergedOutputs[job.group_id] : job.output_file;
   const libraryId = isMerge ? lastState.merged_library_ids?.[job.group_id] : job.library_id;
+  if (speakers && libraryId && (isMerge ? groupJobs : [job]).some((item) => item.keep_media || item.recording_id)) {
+    speakers.dataset.entry = libraryId;
+    speakers.classList.remove('is-hidden');
+  }
   document.body.classList.toggle('preview-completed', Boolean(outputFile || libraryId));
   download.classList.toggle('is-hidden', !outputFile && !libraryId);
   const downloadKey = libraryId || outputFile || '';

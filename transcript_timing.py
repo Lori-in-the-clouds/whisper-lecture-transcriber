@@ -7,7 +7,7 @@ def _normalized(text: str) -> str:
     return "".join(char for char in unicodedata.normalize("NFKC", text).casefold() if char.isalnum())
 
 
-def timed_cues(text: str, words: list[dict]) -> list[dict]:
+def timed_cues(text: str, words: list[dict], *, group_words: bool = True) -> list[dict]:
     """Map decoder timings back to the original text, then group readable phrases."""
     tokens = [
         match for match in re.finditer(r"\[UNTRANSCRIBED AUDIO [^\]]+\]|\S+", text)
@@ -35,6 +35,9 @@ def timed_cues(text: str, words: list[dict]) -> list[dict]:
             continue
         token = tokens[index]
         cursor = index + 1
+        if not group_words:
+            cues.append({"from": token.start(), "to": token.end(), "start": start, "end": max(end, start + 0.001)})
+            continue
         if end < previous_end - 0.1 and index != previous_index + 1:
             continue
         separate = (cue is None or index != previous_index + 1 or start - previous_end > 0.75

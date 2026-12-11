@@ -27,7 +27,60 @@ function modelEnabled(model) {
   return desktopPreferences.setup_complete && (!Array.isArray(enabled) || enabled.includes(model));
 }
 
+const speakerRows = [...modelManager.querySelectorAll('[data-speaker-profile]')];
+const quickLive = $('#quickLive');
+
+function renderVoiceModels() {
+  if (!quickLive) return;
+  const state = nativeModelState;
+  const busy = modelDownloadRunning || state.switchingVariant || state.recording || state.importing ||
+    state.savedTranscription || state.fast32Preparing || state.liveSpeakersPreparing;
+  for (const row of speakerRows) {
+    const low = row.dataset.speakerProfile === 'Low';
+    const ready = low ? state.lowInstalled : state.fast32Installed;
+    const preparing = low ? state.liveSpeakersPreparing : state.fast32Preparing;
+    const button = row.querySelector('button');
+    const status = row.querySelector('.model-manager-status');
+    button.classList.toggle('is-hidden', Boolean(ready));
+    status.classList.toggle('is-hidden', !ready);
+    status.textContent = t('Already on this Mac');
+    button.disabled = Boolean(busy || !state.liveSpeakersAvailable);
+    button.textContent = t(preparing ? 'Downloading…' : 'Download');
+    button.setAttribute('aria-label', t('Download') + ' ' + row.dataset.speakerProfile);
+  }
+  $('#quickLiveOptions').classList.toggle('is-hidden', !state.modelReady);
+  quickLive.disabled = Boolean(busy || state.preparing || !state.modelReady);
+  quickLive.setAttribute('aria-pressed', String(Boolean(state.quickLive)));
+  quickLive.textContent = state.switchingVariant && Number.isInteger(state.downloadProgress)
+    ? t('Downloading · {percent}%', { percent: state.downloadProgress })
+    : t(state.switchingVariant ? 'Loading…' : state.quickLive ? 'Use standard' :
+      state.quickInstalled ? 'Enable' : 'Download & enable');
+}
+
+async function changeVoiceModel(action, value) {
+  if (modelDownloadRunning) return;
+  modelDownloadRunning = true;
+  showInterfaceMessage($('#modelManagerError'), '');
+  renderModelManager();
+  try {
+    const state = await desktopCall(action, value);
+    window.dispatchEvent(new CustomEvent('transcribo:recording', { detail: state }));
+  } catch (error) {
+    showInterfaceMessage($('#modelManagerError'), error.message);
+  } finally {
+    modelDownloadRunning = false;
+    renderModelManager();
+    watchWhisperDownloads();
+  }
+}
+
+for (const row of speakerRows) {
+  row.querySelector('button').onclick = () => changeVoiceModel('downloadSpeakerModel', row.dataset.speakerProfile);
+}
+if (quickLive) quickLive.onclick = () => changeVoiceModel('setQuickLive', nativeModelState.quickLive ? 'off' : 'on');
+
 function renderModelManager() {
+  renderVoiceModels();
   const ready = [];
   for (const row of modelRows) {
     const { model, modelLabel } = row.dataset;
@@ -92,6 +145,7 @@ function receiveNativeModel(state) {
     nativeModelState.downloadProgress !== state.downloadProgress;
   nativeModelState = state;
   if (changed) renderModelManager();
+  else if (modelManager.open) renderVoiceModels();
 }
 
 async function refreshWhisperModels(options) {

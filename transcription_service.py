@@ -271,7 +271,6 @@ class TranscriptionService:
         chunk_duration, overlap = 30.0, 1.5
         stride = chunk_duration - overlap
         start, transcript = 0.0, ""
-        words = []
         decode_language = None if language == "auto" else language
 
         def checkpoint() -> None:
@@ -321,7 +320,8 @@ class TranscriptionService:
             if text:
                 merged = self._merge_overlapping_text(transcript, text)
                 overlap = len(transcript.split()) + len(text.split()) - len(merged.split())
-                words.extend(chunk_words[max(0, overlap):])
+                if on_words is not None:
+                    on_words(chunk_words[max(0, overlap):])
                 transcript = merged
             elapsed = min(duration, start + length)
             on_update(transcript, min(99.0, elapsed / duration * 100))
@@ -329,8 +329,6 @@ class TranscriptionService:
                 break
             start += stride
         self._wait_while_paused(should_pause, should_cancel, on_pause_state)
-        if on_words is not None:
-            on_words(words)
         return transcript.strip()
 
     @staticmethod

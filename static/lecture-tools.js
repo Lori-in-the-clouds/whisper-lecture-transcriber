@@ -15,6 +15,9 @@
   const reviewError = $('#lectureReviewError');
   const previous = $('#previousLectureMatch');
   const next = $('#nextLectureMatch');
+  const partsRail = $('#lecturePartNavigator');
+  const speakerButton = $('#lectureSpeakerButton');
+  const speakerDialog = $('#lectureSpeakerDialog');
   let selection = null;
   let detail = null;
   let localMatches = [];
@@ -28,6 +31,10 @@
   let addingBookmark = false;
   let editing = null;
   let saving = false;
+  let speakerStatus = null;
+  let startSpeakerAnalysis;
+  let speakerPoll = null;
+  let speakerStarting = false;
 
   function setExpanded(button, panel, open) {
     button.setAttribute('aria-expanded', String(open));
@@ -39,6 +46,7 @@
     activeMatch = (index + localMatches.length) % localMatches.length;
     const match = localMatches[activeMatch];
     if (seek && match.time !== null) lecturePlayback.seek(match.part, match.time);
+    else if (seek && historySidebarToggle && historyDialog.open) lecturePlayback.choosePart(match.part);
     updateSearchControls();
     const mark = lectureArticle.querySelector(`[data-review-match="${activeMatch}"]`);
     if (mark) {
@@ -255,6 +263,154 @@
     return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) };
   }
 
+  function stopSpeakerPoll() {
+    clearTimeout(speakerPoll);
+    speakerPoll = null;
+  }
+
+  function pollSpeakers(id) {
+    if (speakerPoll !== null) return;
+    const timer = setTimeout(async () => {
+      try {
+        const status = await requestJson(`${lectureUrl(id)}/speakers`);
+        if (speakerPoll !== timer) return;
+        speakerStatus = status;
+        if (status.status === 'completed') await selectLecture(id);
+      } catch (error) {
+        if (speakerPoll === timer) {
+          speakerStatus = { available: true, status: 'failed', error: error.message };
+        }
+      } finally {
+        if (speakerPoll === timer) {
+          speakerPoll = null;
+          if (speakerStatus?.status === 'completed') speakerStatus = null;
+          renderLecture();
+        }
+      }
+    }, 1000);
+    speakerPoll = timer;
+  }
+
+  function renderSpeakerControls(current, active, busy) {
+    if (!speakerButton) return false;
+    const status = speakerStatus || current?.speaker_analysis;
+    const names = Object.keys(current?.speakers || {});
+    const running = Boolean(speakerStarting || status?.status === 'running');
+    const visible = Boolean((historyDialog.open || centralSpeakerLectureId === current?.id) && !active && status &&
+      (names.length || status.available || running || (current?.has_audio && current?.has_transcript)));
+    speakerButton.classList.toggle('is-hidden', !visible);
+    speakerButton.disabled = !visible || running || Boolean(editing) || busy || (!names.length && !status.available);
+    if (names.length) speakerButton.setAttribute('aria-haspopup', 'dialog');
+    else speakerButton.removeAttribute('aria-haspopup');
+    speakerButton.querySelector('span').textContent = t(names.length ? 'Rename speakers' :
+      status?.status === 'failed' ? 'Try speaker analysis again' : 'Distinguish speakers');
+    const profile = running || !names.length ? 'Fast32' : current?.speaker_analysis?.profile;
+    const badge = $('#lectureSpeakerProfile');
+    badge.textContent = profile || '';
+    badge.classList.toggle('is-hidden', !profile);
+    speakerButton.title = names.length ? t('Rename speakers') :
+      t(visible && !status.available && status.error ? status.error : 'Fast32 analyzes the saved audio. The first run downloads the model.');
+    const message = running ? 'Distinguishing speakers…' : (status?.error || '');
+    const progress = $('#lectureSpeakerProgress');
+    $('#lectureSpeakerAnalysis').classList.toggle('is-hidden', !visible || !message);
+    progress.classList.toggle('is-hidden', !running);
+    if (running && Number.isFinite(status?.progress)) progress.value = status.progress;
+    else progress.removeAttribute('value');
+    const statusMessage = $('#lectureSpeakerStatus');
+    const text = running && Number.isFinite(status?.progress)
+      ? t('Fast32 · Distinguishing speakers… {percent}%', { percent: Math.round(status.progress) })
+      : (message ? interfaceError(message, 'Could not distinguish speakers. Try again.') : '');
+    if (statusMessage.textContent !== text) statusMessage.textContent = text;
+    statusMessage.classList.toggle('speaker-analysis-error', Boolean(!running && status?.error));
+    if (visible && running && !speakerStarting) pollSpeakers(selection);
+    else if (!visible) stopSpeakerPoll();
+    return visible;
+  }
+
+  if (speakerButton) {
+    const speakerForm = $('#lectureSpeakerForm');
+    const speakerSelect = $('#lectureSpeakerSelect');
+    const speakerName = $('#lectureSpeakerName');
+    const speakerError = $('#lectureSpeakerError');
+    const speakerSave = $('#saveLectureSpeaker');
+    const speakerCancel = $('#cancelLectureSpeaker');
+    const speakerRetry = $('#reanalyzeLectureSpeakers');
+
+    speakerSelect.onchange = () => {
+      speakerName.value = detail?.speakers?.[speakerSelect.value] || '';
+      showInterfaceMessage(speakerError, '');
+    };
+    startSpeakerAnalysis = async () => {
+      const id = selection;
+      speakerStarting = true;
+      renderLecture();
+      try {
+        const status = await requestJson(`${lectureUrl(id)}/speakers`, jsonOptions('POST', {}));
+        if (selection === id) {
+          speakerStatus = status;
+          if (status.status === 'completed') {
+            await selectLecture(id);
+            if (selection === id) speakerStatus = null;
+          }
+        }
+      } catch (error) {
+        if (selection === id) speakerStatus = { available: true, status: 'failed', error: error.message };
+      } finally {
+        if (selection === id) {
+          speakerStarting = false;
+          renderLecture();
+        }
+      }
+    };
+    speakerButton.onclick = () => {
+      const names = Object.entries(detail?.speakers || {});
+      if (!names.length) {
+        startSpeakerAnalysis();
+        return;
+      }
+      speakerSelect.replaceChildren(...names.map(([id, name]) => new Option(name, id)));
+      speakerSelect.onchange();
+      speakerRetry.disabled = !(speakerStatus || detail?.speaker_analysis)?.available;
+      speakerDialog.showModal();
+      speakerName.focus();
+      speakerName.select();
+    };
+    speakerRetry.onclick = () => {
+      speakerDialog.close();
+      startSpeakerAnalysis();
+    };
+    speakerCancel.onclick = () => speakerDialog.close();
+    speakerDialog.addEventListener('cancel', (event) => {
+      if (speakerSave.disabled) event.preventDefault();
+    });
+    speakerForm.onsubmit = async (event) => {
+      event.preventDefault();
+      const id = selection;
+      const name = speakerName.value.trim();
+      if (!name) {
+        showInterfaceMessage(speakerError, 'Invalid speaker name.');
+        return;
+      }
+      speakerSelect.disabled = speakerSave.disabled = speakerCancel.disabled = true;
+      const canRetry = !speakerRetry.disabled;
+      speakerRetry.disabled = true;
+      speakerName.readOnly = true;
+      showInterfaceMessage(speakerError, '');
+      try {
+        await requestJson(`${lectureUrl(id)}/speakers`, jsonOptions('PATCH', { speaker: Number(speakerSelect.value), name }));
+        await selectLecture(id);
+        speakerDialog.close();
+        speakerButton.focus();
+      } catch (error) {
+        showInterfaceMessage(speakerError, error.message, 'Could not save the speaker name.');
+      } finally {
+        speakerSelect.disabled = speakerSave.disabled = speakerCancel.disabled = false;
+        speakerRetry.disabled = !canRetry;
+        speakerName.readOnly = false;
+      }
+    };
+  }
+
   $('#markRecording').onclick = async () => {
     const id = selection;
     addingBookmark = true;
@@ -374,11 +530,54 @@
     }
   };
 
+  if (partsRail) {
+    partsRail.onclick = (event) => {
+      const button = event.target.closest('button');
+      if (!button) return;
+      const index = Number(button.dataset.part);
+      lecturePlayback.choosePart(index);
+      const host = editing ? editForm : lectureArticle;
+      const section = host.children[index];
+      if (!section?.matches('.history-transcript-part')) return;
+      host.scrollBy({
+        top: section.getBoundingClientRect().top - host.getBoundingClientRect().top,
+        behavior: lecturePlayback.reducedMotion.matches ? 'instant' : 'smooth',
+      });
+    };
+  }
+
+  function renderPartsRail() {
+    if (!partsRail) return;
+    const count = historyDialog.open && lecturePlayback.parts.length > 1 ? lecturePlayback.parts.length : 0;
+    if (partsRail.children.length !== count) {
+      partsRail.replaceChildren(...Array.from({ length: count }, createPartButton));
+    }
+    partsRail.classList.toggle('is-hidden', !count);
+    partsRail.parentElement.classList.toggle('has-part-navigator', Boolean(count));
+    const host = editing ? editForm : lectureArticle;
+    [...partsRail.children].forEach((button, index) => {
+      button.dataset.part = index;
+      const section = host.children[index];
+      if (section?.matches('.history-transcript-part')) section.id = `${host.id}-part-${index + 1}`;
+      button.setAttribute('aria-controls', section?.id || lecturePlayback.panel.id);
+      const label = t('Part {number}', { number: index + 1 });
+      button.setAttribute('aria-label', label);
+      button.title = label;
+      setCurrentPartButton(button, index === lecturePlayback.part);
+    });
+  }
+
   window.lectureTools = {
     canLeave,
+    analyzeCentral() {
+      if (detail?.speaker_analysis?.available && detail.speaker_analysis.status === 'idle') startSpeakerAnalysis?.();
+    },
     select(id) {
       if (id === selection) return;
       selection = id;
+      speakerStarting = false;
+      speakerStatus = null;
+      stopSpeakerPoll();
       clearSearchBar();
       setExpanded($('#toggleLectureBookmarks'), bookmarkList, false);
       showInterfaceMessage($('#lectureReviewError'), '');
@@ -397,7 +596,9 @@
       $('#toggleLectureSearch').classList.toggle('is-hidden', !hasText);
       $('#toggleLectureSearch').disabled = Boolean(editing);
       editButton.classList.toggle('is-hidden', !canEdit);
-      editButton.disabled = busy;
+      const speakerControlsVisible = renderSpeakerControls(current, active, busy);
+      editButton.disabled = busy || Boolean(speakerControlsVisible && (speakerStarting ||
+        (speakerStatus || current?.speaker_analysis)?.status === 'running'));
       editButton.setAttribute('aria-pressed', String(Boolean(editing)));
       editForm.classList.toggle('is-hidden', !editing);
       editForm.parentElement.classList.toggle('is-editing', Boolean(editing));
@@ -406,13 +607,14 @@
       $('#markRecording').disabled = addingBookmark || active?.status === 'stopping';
       $('#toggleLectureBookmarks').classList.toggle('is-hidden', !bookmarks.length);
       const error = $('#lectureReviewError').textContent;
-      toolbar.classList.toggle('is-hidden', !hasText && !canEdit && !bookmarks.length && !error);
+      toolbar.classList.toggle('is-hidden', !speakerControlsVisible && !hasText && !canEdit && !bookmarks.length && !error);
       $('#lectureBookmarkCount').textContent = bookmarks.length;
       const signature = JSON.stringify([selection, bookmarks, Boolean(active), Boolean(lecturePlayback.parts[0]?.url), document.documentElement.lang]);
       if (signature !== bookmarkSignature) {
         bookmarkSignature = signature;
         bookmarkList.replaceChildren(...bookmarks.map((bookmark, index) => bookmarkRow(bookmark, index, active)));
       }
+      renderPartsRail();
       updateSearchControls();
     },
   };

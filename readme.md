@@ -40,6 +40,16 @@ Select **Keep the original audio and video** to replay the source files later in
 
 Nemotron supports live transcription in Italian, English, French, German, Spanish, and Portuguese. When importing files, you can choose a language for the whole queue or set it individually for each file.
 
+## Follow a conversation
+
+On **macOS 15 or later**, Transcribo can tell speakers apart and give each voice a color and a label such as **Speaker 1**. Open **Settings → Manage models** to download the speaker models before class if you plan to work offline.
+
+- **Live recording.** Turn on **Distinguish speakers live**. The **Low** model adds labels while Nemotron transcribes. Words may appear before the label is ready.
+- **Audio and video files.** Turn on **Distinguish speakers** in the file settings. **Fast32** works with all three transcription models. Merged files share one set of speaker labels.
+- **History.** Select a saved recording with a timed transcript. Choose **Distinguish speakers** to analyze it or **Rename speakers** to change a label and update your exports. Choose **Reanalyze with Fast32** to run another pass on the saved media.
+
+For shorter live transcription intervals, enable **Faster text** under **Settings → Manage models**. It checks for new words every 560 ms. The standard 1,120 ms mode uses less processing and is a good starting point on battery.
+
 ## Clean up noisy audio before transcribing
 
 **Audio preprocessing** is an optional step that helps reduce background noise in MP3 recordings and MP4 audio tracks before transcription. Leave it off when speech is already clear. For a noisy classroom recording, start with **Gentle** and try **Balanced** or **Strong** if the noise still makes speech hard to hear. Stronger filters can also change how voices sound.
@@ -50,7 +60,7 @@ Enable **Audio preprocessing** in the queue, or open **Transcribe… → Advance
 
 - **Synchronized playback.** Play an audio file or MP4. When timestamps are available, the transcript highlights the current passage and scrolls along automatically. Click a passage to jump to that point.
 - **History.** Open the clock icon to find lectures, rename them, play saved media, or transcribe a file again. Use the Trash icon to remove a lecture and its stored files from History.
-- **Merge multiple parts.** If a lecture spans several files, reorder them in the queue and select **Merge transcripts**. The original files you keep are stored together and numbered in lecture order.
+- **Merge multiple parts.** If a lecture spans several files, reorder them in the queue and select **Merge transcripts**. The original files you keep are stored together and numbered in lecture order. In History, use the side navigator to switch parts and hide the recording list for more reading space.
 - **Export your transcript.** Use **Download** to save the text as TXT, Markdown, or HTML.
 
 ### History
@@ -107,7 +117,7 @@ build/macos-venv/bin/python -m pip install --no-index --find-links build/wheels 
 PYTHON="$PWD/build/macos-venv/bin/python" bash macos/build-dmg.sh
 ```
 
-The local build creates an ad hoc-signed DMG at `dist/Transcribo-macOS-arm64.dmg`. To publish a release, update both version fields in `macos/Info.plist` and use the matching tag, such as `v1.0.1`. With all signing secrets configured, the [macOS workflow](.github/workflows/macos.yml) signs and notarizes the DMG and publishes it to GitHub Releases. For a locally built release, use `macos/generate-appcast.sh` to sign the update feed and upload the DMG, `appcast.xml`, SHA-256 checksums, and matching FFmpeg source archive together.
+The local build creates an ad hoc-signed DMG at `dist/Transcribo-macOS-arm64.dmg`. To publish a release, update both version fields in `macos/Info.plist` and use the matching tag, such as `v1.0.2`. With all signing secrets configured, the [macOS workflow](.github/workflows/macos.yml) signs and notarizes the DMG and publishes it to GitHub Releases. For a locally built release, use `macos/generate-appcast.sh` to sign the update feed and upload the DMG, `appcast.xml`, SHA-256 checksums, and matching FFmpeg source archive together.
 
 Pass a version such as `1.1.0-beta.1` to `macos/build-dmg.sh` to build `Transcribo-Beta-macOS-arm64.dmg`. The beta has its own app bundle, History, preferences, and Finder archive. For a beta release, attach that DMG to the matching GitHub pre-release and publish its locally signed `appcast.xml` on the `beta-updates` branch. Use `macos/generate-appcast.sh` with the pre-release asset URL prefix and `Transcribo-Beta-macOS-arm64.dmg` as its third argument.
 

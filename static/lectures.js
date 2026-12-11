@@ -1,6 +1,7 @@
 const lecturePanel = $('#lecturePanel');
 const lectureHistory = $('#lectureHistory');
 const historyDialog = $('#lectureHistoryDialog');
+const historySidebarToggle = $('#toggleLectureHistorySidebar');
 const titleDialog = $('#lectureTitleDialog');
 const trashDialog = $('#trashLectureDialog');
 const modelToggle = $('#recordingLive');
@@ -14,6 +15,7 @@ let historySelectionId = null;
 let workspaceLectureId = null;
 let selectedLectureId = null;
 let lectureDetail = null;
+let centralSpeakerLectureId = null;
 let reprocessJobs = new Map();
 const pendingHistoryTranscriptions = new Set();
 const lectureModel = $('#lectureModel');
@@ -124,6 +126,7 @@ function clearLectureSelection() {
   closeLectureDownload();
   selectedLectureId = null;
   lectureDetail = null;
+  centralSpeakerLectureId = null;
   lectureNotice = '';
   historySettingsOpen = false;
   lecturePlayback.setParts(null, []);
@@ -145,6 +148,7 @@ function openLectureHistory() {
   const entry = historyEntries.find(({ id }) => id === historySelectionId) || historyEntries[0];
   if (entry) selectLecture(entry.id);
   else clearLectureSelection();
+  if (historySidebarToggle) $('#closeLectureHistory').focus({ preventScroll: true });
   loadLectureHistory();
 }
 
@@ -191,13 +195,14 @@ function renderLecture() {
   const summary = historyEntries.find((entry) => entry.id === selected);
   const entry = lectureDetail?.id === selected ? lectureDetail : summary;
   const inHistory = historyDialog.open;
+  lecturePlayback.showPartSelect = !(historySidebarToggle && inHistory);
   lecturePanel.classList.toggle('is-hidden', !selected && !inHistory);
   $('#queuePreview').classList.toggle('is-hidden', Boolean(selected) && !inHistory);
   $('#closeLecture').classList.toggle('is-hidden', inHistory);
   $('#lectureKind').classList.toggle('is-hidden', inHistory);
   if (!selected) {
-    window.lectureTools?.render(null, null, false);
     lecturePlayback.setParts(null, []);
+    window.lectureTools?.render(null, null, false);
     if (inHistory) {
       $('#lectureTitle').textContent = t('Transcript');
       $('#renameLecture').classList.add('is-hidden');
@@ -274,6 +279,7 @@ function renderLecture() {
     const layout = `${selected}:${parts.length}`;
     if (article.dataset.layout !== layout) {
       article.dataset.layout = layout;
+      lecturePlayback.displays.delete(article);
       article.replaceChildren(...parts.map(() => {
         const section = document.createElement('section');
         section.className = 'history-transcript-part';
@@ -284,11 +290,13 @@ function renderLecture() {
     parts.forEach(({ text: partText, cues }, index) => {
       const section = article.children[index];
       section.firstElementChild.textContent = t('Part {number}', { number: index + 1 });
-      lecturePlayback.bindText(section.lastElementChild, index, partText, cues, window.lectureTools?.highlights(index));
+      lecturePlayback.bindText(section.lastElementChild, index, partText, cues, window.lectureTools?.highlights(index), detail.speakers);
     });
   } else {
     delete article.dataset.layout;
-    lecturePlayback.bindText(article, 0, active ? text : parts[0]?.text ?? text, parts[0]?.cues, window.lectureTools?.highlights(0));
+    if (active) lecturePlayback.bindLiveText(article, active);
+    else lecturePlayback.bindText(article, 0, parts[0]?.text ?? text,
+      parts[0]?.cues, window.lectureTools?.highlights(0), detail?.speakers);
   }
   lecturePlayback.highlight();
   article.classList.toggle('is-hidden', !text);
@@ -303,6 +311,7 @@ function renderLecture() {
   const error = lectureNotice || entry?.capture_error;
   $('#lectureStatus').textContent = (error ? interfaceError(error) : '') ||
     (active?.loadingLive ? t('Loading the live model…') : '')
+    || (active?.speakerStatus ? interfaceError(active.speakerStatus) : '')
     || (!pending && job?.status === 'failed' ? statusText(job) : '')
     || (liveError ? interfaceError(liveError, 'Live transcription could not continue.') : '')
     || t(modelNames[entry?.model] || entry?.model);
@@ -417,10 +426,21 @@ function renderRecordingControls() {
   const capture = state.recording;
   $('#startRecording').classList.toggle('record-button-active', capture?.status === 'recording');
   $('#recordButtonLabel').textContent = t(capture ? (capture.status === 'paused' ? 'Recording paused' : 'Recording') : 'Record');
-  $('#startRecording').disabled = recordingActionPending || Boolean(state.savedTranscription || (state.importing && modelToggle.checked && state.modelReady));
+  $('#startRecording').disabled = recordingActionPending || state.switchingVariant || Boolean(state.savedTranscription || (state.importing && modelToggle.checked && state.modelReady));
   const liveReady = modelEnabled('Nemotron') && state.modelReady;
   modelToggle.checked = capture ? Boolean(capture.live) : Boolean(liveReady && liveRequested);
   modelToggle.disabled = !liveReady || Boolean(capture);
+  const liveSpeakers = $('#liveSpeakers');
+  let speakerNotice = '';
+  if (liveSpeakers) {
+    $('#liveSpeakersOption').classList.toggle('is-hidden', !state.liveSpeakersAvailable);
+    liveSpeakers.checked = Boolean(state.liveSpeakersEnabled);
+    liveSpeakers.disabled = !modelToggle.checked || Boolean(capture) || recordingActionPending;
+    if (modelToggle.checked && state.liveSpeakersEnabled) {
+      speakerNotice = state.liveSpeakersPreparing ? 'Preparing speaker model…'
+        : state.liveSpeakersPreparationFailed ? 'Could not distinguish speakers. Try again.' : '';
+    }
+  }
   if (state.recordingLanguages?.length && recordingLanguage.options.length === 1) {
     recordingLanguage.replaceChildren(...state.recordingLanguages.map(({ label, code }) => new Option(t(label), code)));
   }
@@ -437,9 +457,14 @@ function renderRecordingControls() {
   prepare.textContent = t(downloading ? 'Downloading…' : state.preparing ? 'Loading…'
     : liveReady ? 'Load live model' : 'Manage models…');
   prepare.title = t(liveReady ? 'Load the saved model before recording' : 'Manage models…');
+  const ready = Boolean(modelToggle.checked && liveReady && state.modelLoaded && !state.preparing &&
+    (!liveSpeakers || !state.liveSpeakersEnabled || state.liveSpeakersReady));
   const modelStatus = downloading ? t('Downloading the live model · {percent}%', { percent: state.downloadProgress })
+    : liveSpeakers && !state.preparing ? t(speakerNotice || (ready ? (state.quickLive ? 'Ready to record · 560 ms' : 'Ready to record.') : ''))
     : t(state.preparing ? 'Loading the saved model. You can start recording.' : liveReady && state.modelLoaded ? 'Live model ready.' : '');
-  if ($('#liveModelStatus').textContent !== modelStatus) $('#liveModelStatus').textContent = modelStatus;
+  const status = $('#liveModelStatus');
+  status.classList.toggle('is-ready', ready);
+  if (status.textContent !== modelStatus) status.textContent = modelStatus;
 }
 
 function receiveRecordingState(state) {
@@ -501,6 +526,33 @@ $('#startRecording').onclick = () => {
 };
 $('#showLectureHistory').onclick = openLectureHistory;
 $('#closeLectureHistory').onclick = closeLectureHistory;
+if ($('#liveSpeakers')) {
+  $('#liveSpeakers').onchange = async (event) => {
+    try {
+      receiveRecordingState(await desktopCall('setLiveSpeakers', event.target.checked ? 'on' : 'off'));
+    } catch (error) {
+      showInterfaceMessage($('#recordingNotice'), error.message);
+      renderRecordingControls();
+    }
+  };
+  $('#previewSpeakers').onclick = async (event) => {
+    const id = event.currentTarget.dataset.entry;
+    queuePlayback?.player?.pause();
+    centralSpeakerLectureId = id;
+    await selectLecture(id);
+    if (selectedLectureId === id) window.lectureTools?.analyzeCentral();
+  };
+}
+if (historySidebarToggle) {
+  historySidebarToggle.onclick = () => {
+    const collapsed = historyDialog.classList.toggle('history-sidebar-collapsed');
+    const message = collapsed ? 'Show recording list' : 'Hide recording list';
+    historySidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    historySidebarToggle.dataset.i18nAriaLabel = historySidebarToggle.dataset.i18nTitle = message;
+    historySidebarToggle.setAttribute('aria-label', t(message));
+    historySidebarToggle.title = t(message);
+  };
+}
 historyDialog.addEventListener('click', (event) => {
   if (event.target === historyDialog) closeLectureHistory();
 });
